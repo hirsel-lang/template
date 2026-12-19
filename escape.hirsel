@@ -1,0 +1,76 @@
+//! HTML escaping for element content and attribute values.
+
+/// Appends `s` to `out` with `&`, `<`, `>`, `"` and `'` replaced by
+/// `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#39;`. Safe for element content and
+/// for quoted attribute values.
+pub fn push_html(mut out: String, s: String) {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let mut from: u64 = 0
+    for i in 0u64 .. n {
+        let rep = match raw[i] {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => "",
+        }
+        if !string.is_empty(rep) {
+            string.push(mut out, string.slice(s, from, i))
+            string.push(mut out, rep)
+            from = i + 1
+        }
+    }
+    string.push(mut out, string.slice(s, from, n))
+}
+
+/// `s` escaped with `push_html`.
+pub fn html(s: String) -> String {
+    let mut out = string.with_capacity(string.byte_len(s))
+    push_html(mut out, s)
+    out
+}
+
+fn push_hex(mut out: String, d: u8) {
+    let i: u64 = int.widen(d)
+    string.push(mut out, string.slice("0123456789ABCDEF", i, i + 1))
+}
+
+fn attr_safe(c: u8) -> bool {
+    (c >= b'a' && c <= b'z')
+        || (c >= b'A' && c <= b'Z')
+        || (c >= b'0' && c <= b'9')
+        || c == b','
+        || c == b'.'
+        || c == b'-'
+        || c == b'_'
+}
+
+/// Appends `s` to `out` for an HTML attribute value, quoted or not: every
+/// ASCII byte except letters, digits, `,`, `.`, `-` and `_` becomes `&#xHH;`
+/// (the OWASP attribute rule). Non-ASCII text passes through unchanged.
+pub fn push_html_attr(mut out: String, s: String) {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let mut from: u64 = 0
+    for i in 0u64 .. n {
+        let c = raw[i]
+        if c < 128 && !attr_safe(c) {
+            string.push(mut out, string.slice(s, from, i))
+            string.push(mut out, "&#x")
+            push_hex(mut out, c / 16)
+            push_hex(mut out, c % 16)
+            string.push(mut out, ";")
+            from = i + 1
+        }
+    }
+    string.push(mut out, string.slice(s, from, n))
+}
+
+/// `s` escaped with `push_html_attr`.
+pub fn html_attr(s: String) -> String {
+    let mut out = string.with_capacity(string.byte_len(s))
+    push_html_attr(mut out, s)
+    out
+}

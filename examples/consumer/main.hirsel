@@ -1,0 +1,17 @@
+// Renders through the packed library as a dependent sees it.
+pub fn main() -> Result[(), Exit] {
+    let Ok(t) = template.compile("<b title=\"{{x}}\">{{x}}</b>", template.compile_limits()) else {
+        return Error(Exit(status: 1))
+    }
+    let ctx = template.value.map_of([template.value.entry("x", template.value.text("<'&'>"))])
+    let Ok(out) = template.render_html(t, ctx, template.partials(), template.render_limits()) else {
+        return Error(Exit(status: 2))
+    }
+    if out != "<b title=\"&lt;&#39;&amp;&#39;&gt;\">&lt;&#39;&amp;&#39;&gt;</b>" {
+        return Error(Exit(status: 3))
+    }
+    if template.escape.html_attr("a b") != "a&#x20;b" {
+        return Error(Exit(status: 4))
+    }
+    Ok(())
+}

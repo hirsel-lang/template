@@ -1,0 +1,27 @@
+pkg_v1.Package(
+    name: "hirsel.ai/template",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    description: Some(
+        "Compiled, bounded Mustache templates with HTML auto-escaping, plain-text rendering, partials, strict missing-key mode and DoS limits.",
+    ),
+    topics: Some(["template", "mustache", "html", "escaping", "text"]),
+    charge: ChargeV1,
+    sources: [
+        ("value.hirsel", "value"),
+        ("escape.hirsel", "escape"),
+        ("template.hirsel", "template"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [
+            ("laws/spec_cases.hirsel", "spec_cases"),
+            ("laws/spec_laws.hirsel", "spec_laws"),
+            ("laws/engine_laws.hirsel", "engine_laws"),
+            ("laws/value_laws.hirsel", "value_laws"),
+        ],
+        root_limit: Some(268435456),
+        grants: [],
+        runs: [],
+    )),
+)

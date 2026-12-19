@@ -1,0 +1,68 @@
+// The JSON bridge and the builders, observed through rendering.
+
+fn text(t: String, v: value.Value) -> String {
+    let compiled = match template.compile(t, template.compile_limits()) {
+        Ok(take c) => take c,
+        Error(_) => fail("compile"),
+    }
+    match template.render_text(compiled, v, template.partials(), template.render_limits()) {
+        Ok(take s) => take s,
+        Error(_) => fail("render"),
+    }
+}
+
+@test
+pub fn json_numbers_keep_integers_exact_and_floats_shortest() -> Result[(), String] {
+    let v = value.from_json(
+        "{\"big\":9007199254740993,\"over\":9223372036854775808,\"f\":0.1,\"e\":1e3,\"neg\":-0}",
+        4096,
+    )
+        ?=> |_| "parse"
+    // 2^53 + 1 survives as an i64; 2^63 overflows i64 and becomes a float
+    // (Python spells float(2**63) the same way).
+    let got = text("{{big}}|{{over}}|{{f}}|{{e}}|{{neg}}", v)
+    if got != "9007199254740993|9.223372036854776e+18|0.1|1000.0|0" {
+        return Error(got)
+    }
+    Ok(())
+}
+
+@test
+pub fn json_objects_keep_first_position_and_last_value() -> Result[(), String] {
+    let v = value.from_json("{\"b\":1,\"a\":2,\"b\":3}", 4096) ?=> |_| "parse"
+    match v {
+        Map(entries) => if list.len(entries) != 2 || entries[0].0 != "b" || entries[1].0 != "a" {
+            return Error("order")
+        },
+        _ => return Error("not a map"),
+    }
+    if text("{{b}}{{a}}", v) != "32" {
+        return Error("values")
+    }
+    match value.from_json("[1,", 4096) {
+        Error(Json(_)) => {},
+        _ => return Error("truncated JSON must refuse"),
+    }
+    match value.from_json("[1, 2]", 5) {
+        Error(TooLarge(6)) => Ok(()),
+        _ => Error("oversized JSON must refuse"),
+    }
+}
+
+@test
+pub fn set_replaces_the_first_entry_in_place() -> Result[(), String] {
+    let mut m = value.map_of([value.entry("a", value.int(1)), value.entry("b", value.text("x"))])
+    if !value.set(mut m, "a", value.bool(true)) || !value.set(mut m, "c", value.null()) {
+        return Error("set on a map")
+    }
+    let mut items = value.list([value.float(2.5)])
+    let mut scalar = value.int(0)
+    if !value.push(mut items, take m) || value.push(mut scalar, value.null()) {
+        return Error("push")
+    }
+    let got = text("{{#.}}{{a}}{{b}}[{{c}}]{{/.}}", items)
+    if got != "[]truex[]" {
+        return Error(got)
+    }
+    Ok(())
+}

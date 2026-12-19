@@ -1,0 +1,830 @@
+//! Compiled Mustache templates and their bounded renderer.
+//!
+//! `compile` parses a template once into a tree. `render_html` and
+//! `render_text` walk that tree against a `value.Value` context. Every parse
+//! and render is capped: source size, tag count and section nesting at compile
+//! time; output bytes, nesting, partial depth and work steps at render time.
+
+// ---------------------------------------------------------------------------
+// Compile limits and errors
+
+/// Caps applied by `compile`.
+pub type CompileLimits {
+    /// Largest accepted source, in bytes.
+    max_source_bytes: u64,
+    /// Most tags (of any kind) in one source.
+    max_tags: u64,
+    /// Deepest section nesting.
+    max_depth: u64,
+}
+
+/// 1 MiB of source, 65 536 tags and 64 nested sections.
+pub fn compile_limits() -> CompileLimits {
+    CompileLimits(max_source_bytes: 1048576, max_tags: 65536, max_depth: 64)
+}
+
+pub type CompileErrorKind =
+/// The source is longer than `max_source_bytes`; carries its length.
+    TooLarge(u64)
+    /// The source has more than `max_tags` tags.
+    | TooManyTags
+    /// A section opens deeper than `max_depth`.
+    | TooDeep
+    /// A tag opens and never closes.
+    | UnclosedTag
+    /// A tag has no name.
+    | EmptyTag
+    /// A name has an empty dotted segment or contains whitespace.
+    | InvalidName(String)
+    /// A `{{=open close=}}` tag is not two delimiters without `=` or
+    /// whitespace.
+    | InvalidDelimiters
+    /// A section opened here is never closed.
+    | UnclosedSection(String)
+    /// A close tag has no open section.
+    | UnexpectedClose(String)
+    /// A close tag names a different section than the innermost open one.
+    | MismatchedClose(expected: String, found: String)
+
+/// Why `compile` refused a source. `line` and `col` start at 1; `col` counts
+/// Unicode scalars, and the site is the start of the offending tag.
+pub type CompileError {
+    kind: CompileErrorKind,
+    line: u64,
+    col: u64,
+}
+
+// ---------------------------------------------------------------------------
+// The compiled tree
+
+type Tag {
+    name: String,
+    path: List[String],
+    line: u64,
+    col: u64,
+}
+
+type Node =
+    Lit(String)
+    | Var(tag: Tag, escape: bool)
+    | Section(tag: Tag, inverted: bool, body: List[Node])
+    | Partial(tag: Tag, indent: String, standalone: bool)
+
+/// A compiled template. Compile once, render many times.
+pub opaque type Template {
+    nodes: List[Node],
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+
+type Pos {
+    at: u64,
+    line: u64,
+    col: u64,
+}
+
+fn advance(mut p: Pos, raw: Bytes, to: u64) {
+    while p.at < to {
+        let c = raw[p.at]
+        if c == b'\n' {
+            p.line += 1
+            p.col = 1
+        } else if c < 128 || c >= 192 {
+            p.col += 1
+        }
+        p.at += 1
+    }
+}
+
+fn fail_at[T](take kind: CompileErrorKind, p: Pos) -> Result[T, CompileError] {
+    Error(CompileError(kind: take kind, line: p.line, col: p.col))
+}
+
+fn is_space(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == 11 || c == 12
+}
+
+fn trimmed(s: String, lo: u64, hi: u64) -> String {
+    string.from(string.trim_ascii(string.slice(s, lo, hi)))
+}
+
+/// Start of the line holding `at` when only spaces and tabs precede `at` on it.
+fn line_start(raw: Bytes, at: u64) -> Option[u64] {
+    let mut i = at
+    while i > 0 {
+        let c = raw[i - 1]
+        if c == b'\n' {
+            return Some(i)
+        }
+        if c != b' ' && c != b'\t' {
+            return None
+        }
+        i -= 1
+    }
+    Some(0)
+}
+
+/// End of the line (after its newline) when only spaces and tabs follow `at`.
+fn line_end(raw: Bytes, at: u64) -> Option[u64] {
+    let n = list.len(raw)
+    let mut i = at
+    while i < n {
+        let c = raw[i]
+        if c == b'\n' {
+            return Some(i + 1)
+        }
+        if c == b'\r' && i + 1 < n && raw[i + 1] == b'\n' {
+            return Some(i + 2)
+        }
+        if c != b' ' && c != b'\t' {
+            return None
+        }
+        i += 1
+    }
+    Some(n)
+}
+
+fn split_path(name: String) -> Option[List[String]] {
+    let mut path: List[String] = list.new()
+    if name == "." {
+        return Some(take path)
+    }
+    for c in string.as_bytes(name) {
+        if is_space(c) {
+            return None
+        }
+    }
+    let n = string.byte_len(name)
+    let mut from: u64 = 0
+    loop {
+        match string.find(name, from, ".") {
+            Some(i) => {
+                if i == from {
+                    return None
+                }
+                list.push(mut path, string.from(string.slice(name, from, i)))
+                from = i + 1
+            },
+            None => {
+                if from == n {
+                    return None
+                }
+                list.push(mut path, string.from(string.slice(name, from, n)))
+                return Some(take path)
+            },
+        }
+    }
+}
+
+fn parse_delimiters(spec: String) -> Option[(String, String)] {
+    let raw = string.as_bytes(spec)
+    let n = list.len(raw)
+    let mut a_end: u64 = 0
+    while a_end < n && !is_space(raw[a_end]) {
+        a_end += 1
+    }
+    let mut b_start = a_end
+    while b_start < n && is_space(raw[b_start]) {
+        b_start += 1
+    }
+    let mut b_end = b_start
+    while b_end < n && !is_space(raw[b_end]) {
+        b_end += 1
+    }
+    if a_end == 0 || b_start == a_end || b_end == b_start || b_end != n {
+        return None
+    }
+    let open = string.from(string.slice(spec, 0, a_end))
+    let close = string.from(string.slice(spec, b_start, b_end))
+    if string.contains(open, "=") || string.contains(close, "=") {
+        return None
+    }
+    Some((take open, take close))
+}
+
+type Frame {
+    tag: Tag,
+    inverted: bool,
+    nodes: List[Node],
+}
+
+type Kind = KVar(bool) | KOpen(bool) | KClose | KPartial | KComment | KDelims
+
+fn make_tag(name: String, p: Pos, dotted: bool) -> Result[Tag, CompileError] {
+    if string.is_empty(name) {
+        return fail_at(EmptyTag, p)
+    }
+    let path = if dotted {
+        match split_path(name) {
+            Some(take path) => take path,
+            None => return fail_at(InvalidName(string.from(name)), p),
+        }
+    } else {
+        list.new()
+    }
+    Ok(Tag(name: string.from(name), path: take path, line: p.line, col: p.col))
+}
+
+/// Parses `source` into a template, or reports the first syntax error with
+/// its line and column.
+pub fn compile(source: String, limits: CompileLimits) -> Result[Template, CompileError] {
+    let raw = string.as_bytes(source)
+    let n = list.len(raw)
+    let mut pos = Pos(at: 0, line: 1, col: 1)
+    if n > limits.max_source_bytes {
+        return fail_at(TooLarge(n), pos)
+    }
+    let mut open = string.from("{{")
+    let mut close = string.from("}}")
+    let mut stack: List[Frame] = list.new()
+    let mut nodes: List[Node] = list.new()
+    let mut text_from: u64 = 0
+    let mut at: u64 = 0
+    let mut tags: u64 = 0
+    loop {
+        let Some(start) = string.find(source, at, open) else {
+            break
+        }
+        advance(mut pos, raw, start)
+        tags += 1
+        if tags > limits.max_tags {
+            return fail_at(TooManyTags, pos)
+        }
+        let mut q = start + string.byte_len(open)
+        while q < n && is_space(raw[q]) {
+            q += 1
+        }
+        let sigil: u8 = if q < n {
+            raw[q]
+        } else {
+            0
+        }
+        let (kind, body_from, closer) = match sigil {
+            b'{' => (KVar(false), q + 1, "}\(close)"),
+            b'&' => (KVar(false), q + 1, string.from(close)),
+            b'#' => (KOpen(false), q + 1, string.from(close)),
+            b'^' => (KOpen(true), q + 1, string.from(close)),
+            b'/' => (KClose, q + 1, string.from(close)),
+            b'>' => (KPartial, q + 1, string.from(close)),
+            b'!' => (KComment, q + 1, string.from(close)),
+            b'=' => (KDelims, q + 1, "=\(close)"),
+            _ => (KVar(true), start + string.byte_len(open), string.from(close)),
+        }
+        let Some(body_to) = string.find(source, body_from, closer) else {
+            return fail_at(UnclosedTag, pos)
+        }
+        let tag_end = body_to + string.byte_len(closer)
+        let standalone_kind = match kind {
+            KVar(_) => false,
+            _ => true,
+        }
+        let mut lit_to = start
+        let mut indent = string.new()
+        let mut standalone = false
+        at = tag_end
+        if standalone_kind {
+            if let Some(ls) = line_start(raw, start) {
+                if let Some(le) = line_end(raw, tag_end) {
+                    standalone = true
+                    lit_to = ls
+                    indent = string.from(string.slice(source, ls, start))
+                    at = le
+                }
+            }
+        }
+        if lit_to > text_from {
+            list.push(mut nodes, Lit(string.from(string.slice(source, text_from, lit_to))))
+        }
+        text_from = at
+        let name = trimmed(source, body_from, body_to)
+        match kind {
+            KVar(escape) => {
+                let tag = make_tag(name, pos, true)?
+                list.push(mut nodes, Var(tag: take tag, escape: escape))
+            },
+            KOpen(inverted) => {
+                if list.len(stack) >= limits.max_depth {
+                    return fail_at(TooDeep, pos)
+                }
+                let tag = make_tag(name, pos, true)?
+                let outer = take nodes
+                nodes = list.new()
+                list.push(mut stack, Frame(tag: take tag, inverted: inverted, nodes: take outer))
+            },
+            KClose => {
+                let Some(take frame) = list.pop(mut stack) else {
+                    return fail_at(UnexpectedClose(take name), pos)
+                }
+                if frame.tag.name != name {
+                    return fail_at(
+                        MismatchedClose(expected: string.from(frame.tag.name), found: take name),
+                        pos,
+                    )
+                }
+                let Frame(tag: take tag, inverted: inverted, nodes: take outer) = take frame
+                let body = take nodes
+                nodes = take outer
+                list.push(mut nodes, Section(tag: take tag, inverted: inverted, body: take body))
+            },
+            KPartial => {
+                let tag = make_tag(name, pos, false)?
+                list.push(
+                    mut nodes,
+                    Partial(tag: take tag, indent: take indent, standalone: standalone),
+                )
+            },
+            KComment => {},
+            KDelims => {
+                let Some((take o, take c)) = parse_delimiters(name) else {
+                    return fail_at(InvalidDelimiters, pos)
+                }
+                open = take o
+                close = take c
+            },
+        }
+    }
+    if text_from < n {
+        list.push(mut nodes, Lit(string.from(string.slice(source, text_from, n))))
+    }
+    if let Some(frame) = list.pop(mut stack) {
+        return Error(CompileError(
+            kind: UnclosedSection(string.from(frame.tag.name)),
+            line: frame.tag.line,
+            col: frame.tag.col,
+        ))
+    }
+    Ok(Template(nodes: take nodes))
+}
+
+// ---------------------------------------------------------------------------
+// Partials
+
+/// Named templates that `{{> name}}` tags render. Partials are compiled
+/// separately, so they never inherit the caller's delimiters.
+pub opaque type Partials {
+    by_name: Map[String, Template],
+}
+
+/// An empty partial set.
+pub fn partials() -> Partials {
+    Partials(by_name: map.new())
+}
+
+/// Adds or replaces the partial `name`.
+pub fn add_partial(mut p: Partials, name: String, take t: Template) {
+    map.insert(mut p.by_name, string.from(name), take t)
+}
+
+/// Compiles `source` and adds it as the partial `name`.
+pub fn compile_partial(
+    mut p: Partials,
+    name: String,
+    source: String,
+    limits: CompileLimits,
+) -> Result[(), CompileError] {
+    let t = compile(source, limits)?
+    add_partial(mut p, name, take t)
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+
+/// Caps and options applied by `render_html` and `render_text`.
+pub type RenderLimits {
+    /// Largest output, in bytes. Output never exceeds it.
+    max_output_bytes: u64,
+    /// Deepest nesting of sections and partials while rendering.
+    max_depth: u64,
+    /// Deepest nesting of partials, so recursive partials stop.
+    max_partial_depth: u64,
+    /// Most work steps: one per node visited and one per list item, so
+    /// expansions that print nothing still stop.
+    max_steps: u64,
+    /// When true, a name that resolves to nothing and a partial that is not
+    /// in the set are errors instead of rendering as empty.
+    strict_missing: bool,
+}
+
+/// 1 MiB of output, nesting 64, partial depth 16, one million steps, lenient
+/// missing names.
+pub fn render_limits() -> RenderLimits {
+    RenderLimits(
+        max_output_bytes: 1048576,
+        max_depth: 64,
+        max_partial_depth: 16,
+        max_steps: 1000000,
+        strict_missing: false,
+    )
+}
+
+/// `render_limits()` with `strict_missing` set.
+pub fn strict_limits() -> RenderLimits {
+    let limits = render_limits()
+    take limits with { strict_missing: true }
+}
+
+/// Why a render stopped. Sites are the tag's line and column in the template
+/// or partial that holds it.
+pub type RenderError =
+/// `strict_missing` is set and `name` resolved to nothing.
+    MissingKey(name: String, line: u64, col: u64)
+    /// `strict_missing` is set and no partial is called `name`.
+    | MissingPartial(name: String, line: u64, col: u64)
+    /// `name` resolved to a list, a map or a non-finite float, which have no
+    /// text form.
+    | NotScalar(name: String, line: u64, col: u64)
+    /// The output would pass `max_output_bytes`.
+    | OutputLimit(u64)
+    /// Sections and partials nest deeper than `max_depth`.
+    | DepthLimit(u64)
+    /// Partials nest deeper than `max_partial_depth`.
+    | PartialDepthLimit(u64)
+    /// The render took more than `max_steps` steps.
+    | StepLimit(u64)
+
+type State {
+    out: String,
+    html: bool,
+    limits: RenderLimits,
+    steps: u64,
+    depth: u64,
+    partial_depth: u64,
+    /// Context frames, innermost last, each a path of indices from the root.
+    stack: List[List[u64]],
+    /// Indentation of the innermost standalone partial.
+    indent: String,
+    /// Whether the next output of the innermost partial starts a line.
+    pending: bool,
+}
+
+fn step(mut st: State) -> Result[(), RenderError] {
+    st.steps += 1
+    if st.steps > st.limits.max_steps {
+        return Error(StepLimit(st.limits.max_steps))
+    }
+    Ok(())
+}
+
+fn room(st: State, n: u64) -> Result[(), RenderError] {
+    if n > st.limits.max_output_bytes - string.byte_len(st.out) {
+        return Error(OutputLimit(st.limits.max_output_bytes))
+    }
+    Ok(())
+}
+
+fn emit(mut st: State, s: String) -> Result[(), RenderError] {
+    room(st, string.byte_len(s))?
+    string.push(mut st.out, s)
+    Ok(())
+}
+
+fn flush_indent(mut st: State) -> Result[(), RenderError] {
+    if st.pending {
+        st.pending = false
+        if !string.is_empty(st.indent) {
+            room(st, string.byte_len(st.indent))?
+            let indent = string.from(st.indent)
+            string.push(mut st.out, indent)
+        }
+    }
+    Ok(())
+}
+
+fn emit_lit(mut st: State, s: String) -> Result[(), RenderError] {
+    if string.is_empty(st.indent) {
+        return emit(mut st, s)
+    }
+    let n = string.byte_len(s)
+    let mut from: u64 = 0
+    while from < n {
+        flush_indent(mut st)?
+        match string.find(s, from, "\n") {
+            Some(i) => {
+                emit(mut st, string.slice(s, from, i + 1))?
+                st.pending = true
+                from = i + 1
+            },
+            None => {
+                emit(mut st, string.slice(s, from, n))?
+                from = n
+            },
+        }
+    }
+    Ok(())
+}
+
+fn html_len(s: String) -> u64 {
+    let mut n: u64 = 0
+    for c in string.as_bytes(s) {
+        n += match c {
+            b'&' => 5,
+            b'<' => 4,
+            b'>' => 4,
+            b'"' => 6,
+            b'\'' => 5,
+            _ => 1,
+        }
+    }
+    n
+}
+
+fn emit_text(mut st: State, s: String) -> Result[(), RenderError] {
+    if st.html {
+        room(st, html_len(s))?
+        escape.push_html(mut st.out, s)
+        Ok(())
+    } else {
+        emit(mut st, s)
+    }
+}
+
+fn scalar_text(v: value.Value) -> Option[String] {
+    match v {
+        Null => Some(string.new()),
+        Bool(b) => Some(
+            if b {
+                string.from("true")
+            } else {
+                string.from("false")
+            },
+        ),
+        Int(n) => {
+            let mut s = string.new()
+            string.push_i64(mut s, n)
+            Some(take s)
+        },
+        Float(x) => {
+            if !float.is_finite(x) {
+                return None
+            }
+            let mut s = string.new()
+            float.push_json_f64(mut s, x)
+            Some(take s)
+        },
+        Text(_) => None,
+        List(_) => None,
+        Map(_) => None,
+    }
+}
+
+/// The value at `path` below `v`.
+fn at(v: value.Value, path: List[u64], from: u64) -> View[value.Value] in v {
+    if from >= list.len(path) {
+        return view v
+    }
+    match v {
+        List(items) => at(items[path[from]], path, from + 1),
+        Map(entries) => at(entries[path[from]].1, path, from + 1),
+        _ => view v,
+    }
+}
+
+fn key_index(v: value.Value, key: String) -> Option[u64] {
+    match v {
+        Map(entries) => {
+            for i in 0u64 .. list.len(entries) {
+                if entries[i].0 == key {
+                    return Some(i)
+                }
+            }
+            None
+        },
+        _ => None,
+    }
+}
+
+/// The path of `tag` in the context stack: the innermost frame holding the
+/// first segment, then each later segment inside it.
+fn lookup(root: value.Value, stack: List[List[u64]], path: List[String]) -> Option[List[u64]] {
+    let mut fi = list.len(stack)
+    if list.is_empty(path) {
+        let mut top: List[u64] = list.new()
+        if fi > 0 {
+            list.append(mut top, stack[fi - 1])
+        }
+        return Some(take top)
+    }
+    while fi > 0 {
+        fi -= 1
+        let frame = view stack[fi]
+        if let Some(first) = key_index(at(root, frame, 0), path[0]) {
+            let mut p: List[u64] = list.with_capacity(list.len(frame) + list.len(path))
+            list.append(mut p, frame)
+            list.push(mut p, first)
+            for s in 1u64 .. list.len(path) {
+                match key_index(at(root, p, 0), path[s]) {
+                    Some(i) => list.push(mut p, i),
+                    None => return None,
+                }
+            }
+            return Some(take p)
+        }
+    }
+    None
+}
+
+fn truthy(v: value.Value) -> bool {
+    match v {
+        Null => false,
+        Bool(b) => b,
+        List(items) => !list.is_empty(items),
+        _ => true,
+    }
+}
+
+fn missing(st: State, tag: Tag) -> Result[(), RenderError] {
+    if st.limits.strict_missing {
+        return Error(MissingKey(name: string.from(tag.name), line: tag.line, col: tag.col))
+    }
+    Ok(())
+}
+
+fn enter(mut st: State) -> Result[(), RenderError] {
+    if st.depth >= st.limits.max_depth {
+        return Error(DepthLimit(st.limits.max_depth))
+    }
+    st.depth += 1
+    Ok(())
+}
+
+fn render_var(mut st: State, root: value.Value, tag: Tag, escape: bool) -> Result[(), RenderError] {
+    flush_indent(mut st)?
+    let Some(p) = lookup(root, st.stack, tag.path) else {
+        return missing(st, tag)
+    }
+    let v = at(root, p, 0)
+    match v {
+        Text(s) => if escape {
+            emit_text(mut st, s)
+        } else {
+            emit(mut st, s)
+        },
+        _ => match scalar_text(v) {
+            Some(s) => emit(mut st, s),
+            None => Error(NotScalar(name: string.from(tag.name), line: tag.line, col: tag.col)),
+        },
+    }
+}
+
+fn render_section(
+    mut st: State,
+    root: value.Value,
+    partials: Partials,
+    tag: Tag,
+    inverted: bool,
+    body: List[Node],
+) -> Result[(), RenderError] {
+    let Some(p) = lookup(root, st.stack, tag.path) else {
+        missing(st, tag)?
+        if inverted {
+            enter(mut st)?
+            render_nodes(mut st, root, partials, body)?
+            st.depth -= 1
+        }
+        return Ok(())
+    }
+    let v = at(root, p, 0)
+    if inverted {
+        if !truthy(v) {
+            enter(mut st)?
+            render_nodes(mut st, root, partials, body)?
+            st.depth -= 1
+        }
+        return Ok(())
+    }
+    if !truthy(v) {
+        return Ok(())
+    }
+    enter(mut st)?
+    match v {
+        List(items) => {
+            for i in 0u64 .. list.len(items) {
+                step(mut st)?
+                let mut frame: List[u64] = list.with_capacity(list.len(p) + 1)
+                list.append(mut frame, p)
+                list.push(mut frame, i)
+                list.push(mut st.stack, take frame)
+                render_nodes(mut st, root, partials, body)?
+                let _ = list.pop(mut st.stack)
+            }
+        },
+        _ => {
+            let mut frame: List[u64] = list.new()
+            list.append(mut frame, p)
+            list.push(mut st.stack, take frame)
+            render_nodes(mut st, root, partials, body)?
+            let _ = list.pop(mut st.stack)
+        },
+    }
+    st.depth -= 1
+    Ok(())
+}
+
+fn render_partial(
+    mut st: State,
+    root: value.Value,
+    partials: Partials,
+    tag: Tag,
+    indent: String,
+    standalone: bool,
+) -> Result[(), RenderError] {
+    let Some(t) = map.get(partials.by_name, tag.name) else {
+        if st.limits.strict_missing {
+            return Error(MissingPartial(name: string.from(tag.name), line: tag.line, col: tag.col))
+        }
+        return Ok(())
+    }
+    if st.partial_depth >= st.limits.max_partial_depth {
+        return Error(PartialDepthLimit(st.limits.max_partial_depth))
+    }
+    enter(mut st)?
+    st.partial_depth += 1
+    let mut inner = string.new()
+    if standalone {
+        string.push(mut inner, st.indent)
+        string.push(mut inner, indent)
+    } else {
+        flush_indent(mut st)?
+    }
+    let outer = replace(mut st.indent, take inner)
+    st.pending = true
+    render_nodes(mut st, root, partials, t.nodes)?
+    let _ = replace(mut st.indent, take outer)
+    st.pending = standalone
+    st.partial_depth -= 1
+    st.depth -= 1
+    Ok(())
+}
+
+fn render_nodes(
+    mut st: State,
+    root: value.Value,
+    partials: Partials,
+    nodes: List[Node],
+) -> Result[(), RenderError] {
+    for node in nodes {
+        step(mut st)?
+        match node {
+            Lit(s) => emit_lit(mut st, s)?,
+            Var(tag: tag, escape: escape) => render_var(mut st, root, tag, escape && st.html)?,
+            Section(
+                tag: tag,
+                inverted: inverted,
+                body: body,
+            ) => render_section(mut st, root, partials, tag, inverted, body)?,
+            Partial(
+                tag: tag,
+                indent: indent,
+                standalone: standalone,
+            ) => render_partial(mut st, root, partials, tag, indent, standalone)?,
+        }
+    }
+    Ok(())
+}
+
+fn render(
+    t: Template,
+    ctx: value.Value,
+    partials: Partials,
+    limits: RenderLimits,
+    html: bool,
+) -> Result[String, RenderError] {
+    let mut stack: List[List[u64]] = list.new()
+    list.push(mut stack, list.new())
+    let mut st = State(
+        out: string.new(),
+        html: html,
+        limits: limits,
+        steps: 0,
+        depth: 0,
+        partial_depth: 0,
+        stack: take stack,
+        indent: string.new(),
+        pending: true,
+    )
+    render_nodes(mut st, ctx, partials, t.nodes)?
+    Ok(replace(mut st.out, string.new()))
+}
+
+/// Renders `t` for HTML. `{{name}}` escapes `&`, `<`, `>`, `"` and `'`;
+/// `{{{name}}}` and `{{& name}}` insert text unescaped.
+pub fn render_html(
+    t: Template,
+    ctx: value.Value,
+    partials: Partials,
+    limits: RenderLimits,
+) -> Result[String, RenderError] {
+    render(t, ctx, partials, limits, true)
+}
+
+/// Renders `t` as plain text: no tag escapes its value.
+pub fn render_text(
+    t: Template,
+    ctx: value.Value,
+    partials: Partials,
+    limits: RenderLimits,
+) -> Result[String, RenderError] {
+    render(t, ctx, partials, limits, false)
+}

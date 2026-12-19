@@ -1,0 +1,64 @@
+// The core mustache/spec suites, run verbatim through `render_html`.
+
+fn run(c: spec_cases.Case) -> Result[(), String] {
+    let t = template.compile(c.template, template.compile_limits())
+        ?=> |e| "\(c.name): compile failed at \(e.line):\(e.col)"
+    let data = value.from_json(c.data, 65536) ?=> |_| "\(c.name): bad data"
+    let mut partials = template.partials()
+    for (name, source) in c.partials {
+        template.compile_partial(mut partials, name, source, template.compile_limits())
+            ?=> |e| "\(c.name): partial \(name) failed at \(e.line):\(e.col)"
+    }
+    let got = template.render_html(t, data, partials, template.render_limits())
+        ?=> |_| "\(c.name): render failed"
+    if got != c.expected {
+        return Error(
+            "\(c.name): expected \(std.json.quote(c.expected)), got \(std.json.quote(got))",
+        )
+    }
+    Ok(())
+}
+
+fn run_all(cases: List[spec_cases.Case]) -> Result[(), String] {
+    let mut failures = string.new()
+    for c in cases {
+        if let Error(e) = run(c) {
+            string.push(mut failures, e)
+            string.push(mut failures, "\n")
+        }
+    }
+    if !string.is_empty(failures) {
+        return Error(take failures)
+    }
+    Ok(())
+}
+
+@test
+pub fn spec_interpolation() -> Result[(), String] {
+    run_all(spec_cases.interpolation())
+}
+
+@test
+pub fn spec_sections() -> Result[(), String] {
+    run_all(spec_cases.sections())
+}
+
+@test
+pub fn spec_inverted() -> Result[(), String] {
+    run_all(spec_cases.inverted())
+}
+
+@test
+pub fn spec_comments() -> Result[(), String] {
+    run_all(spec_cases.comments())
+}
+
+@test
+pub fn spec_delimiters() -> Result[(), String] {
+    run_all(spec_cases.delimiters())
+}
+
+@test
+pub fn spec_partials() -> Result[(), String] {
+    run_all(spec_cases.partials())
+}

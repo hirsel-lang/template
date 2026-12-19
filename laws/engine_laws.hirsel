@@ -1,0 +1,267 @@
+// Escaping, strict mode, render limits and compile diagnostics.
+
+fn tmpl(source: String) -> template.Template {
+    match template.compile(source, template.compile_limits()) {
+        Ok(take t) => take t,
+        Error(e) => fail("compile failed at \(e.line):\(e.col)"),
+    }
+}
+
+fn data(json: String) -> value.Value {
+    match value.from_json(json, 65536) {
+        Ok(take v) => take v,
+        Error(_) => fail("bad data"),
+    }
+}
+
+fn html(source: String, json: String) -> Result[String, template.RenderError] {
+    template.render_html(tmpl(source), data(json), template.partials(), template.render_limits())
+}
+
+fn compile_error(source: String, limits: template.CompileLimits) -> template.CompileError {
+    match template.compile(source, limits) {
+        Ok(_) => fail("compile succeeded"),
+        Error(take e) => take e,
+    }
+}
+
+@test
+pub fn html_escapes_every_markup_byte_and_text_mode_escapes_none() -> Result[(), String] {
+    let payload = "{\"x\":\"<img src=x onerror='a(1)'>&\\\"\"}"
+    let got = html("<p title=\"{{x}}\">{{x}}</p>", payload) ?=> |_| "html render"
+    let want =
+        "<p title=\"&lt;img src=x onerror=&#39;a(1)&#39;&gt;&amp;&quot;\">&lt;img src=x onerror=&#39;a(1)&#39;&gt;&amp;&quot;</p>"
+    if got != want {
+        return Error("html: \(got)")
+    }
+    let raw = html("{{{x}}}|{{& x}}", payload) ?=> |_| "raw render"
+    if raw != "<img src=x onerror='a(1)'>&\"|<img src=x onerror='a(1)'>&\"" {
+        return Error("raw: \(raw)")
+    }
+    let text = template.render_text(
+        tmpl("{{x}}"),
+        data(payload),
+        template.partials(),
+        template.render_limits(),
+    )
+        ?=> |_| "text render"
+    if text != "<img src=x onerror='a(1)'>&\"" {
+        return Error("text: \(text)")
+    }
+    Ok(())
+}
+
+@test
+pub fn attribute_escaping_leaves_only_alphanumerics_and_safe_punctuation() -> Result[(), String] {
+    let got = escape.html_attr("a b=`x`;\"<é>,._-9")
+    if got != "a&#x20;b&#x3D;&#x60;x&#x60;&#x3B;&#x22;&#x3C;é&#x3E;,._-9" {
+        return Error(got)
+    }
+    if escape.html("'\"&<>é") != "&#39;&quot;&amp;&lt;&gt;é" {
+        return Error("escape.html")
+    }
+    Ok(())
+}
+
+@test
+pub fn strict_mode_reports_missing_names_and_partials_with_sites() -> Result[(), String] {
+    let ctx = data("{\"a\":{\"b\":1},\"n\":null}")
+    let none = template.partials()
+    let strict = template.strict_limits()
+    let cases: Inline[
+        (String, String, u64, u64, String),
+        4,
+    ] = [
+        ("x\n  {{missing}}", "missing", 2, 3, "x\n  "),
+        ("{{#a}}{{a.c}}{{/a}}", "a.c", 1, 7, ""),
+        ("é{{#nope}}{{/nope}}", "nope", 1, 2, "é"),
+        ("{{^gone}}!{{/gone}}", "gone", 1, 1, "!"),
+    ]
+    for (source, name, line, col, quiet) in cases {
+        match template.render_html(tmpl(source), ctx, none, strict) {
+            Error(
+                MissingKey(name: got, line: l, col: c),
+            ) => if got != name || l != line || c != col {
+                return Error("\(source): got \(got) at \(l):\(c)")
+            },
+            _ => return Error("\(source): expected MissingKey"),
+        }
+        let lenient = template.render_html(tmpl(source), ctx, none, template.render_limits())
+            ?=> |_| "\(source): lenient render failed"
+        if lenient != quiet {
+            return Error("\(source): lenient gave \(lenient)")
+        }
+    }
+    let present = template.render_html(tmpl("[{{n}}{{a.b}}]"), ctx, none, strict)
+        ?=> |_| "present null must not be missing"
+    if present != "[1]" {
+        return Error("present: \(present)")
+    }
+    match template.render_html(tmpl("\n {{> nav }}"), ctx, none, strict) {
+        Error(MissingPartial(name: got, line: 2, col: 2)) => if got != "nav" {
+            return Error("partial name \(got)")
+        },
+        _ => return Error("expected MissingPartial"),
+    }
+    Ok(())
+}
+
+@test
+pub fn lists_and_maps_are_not_interpolated() -> Result[(), String] {
+    match html("{{a}}", "{\"a\":[1]}") {
+        Error(NotScalar(name: n, line: 1, col: 1)) => if n != "a" {
+            return Error(n)
+        },
+        _ => return Error("list"),
+    }
+    match html("{{.}}", "{}") {
+        Error(NotScalar(..)) => Ok(()),
+        _ => Error("map"),
+    }
+}
+
+@test
+pub fn recursive_partials_stop_at_the_partial_depth_limit() -> Result[(), String] {
+    let mut parts = template.partials()
+    template.add_partial(mut parts, "loop", tmpl("x{{>loop}}"))
+    let mut limits = template.render_limits()
+    limits.max_partial_depth = 5
+    match template.render_html(tmpl("{{>loop}}"), data("{}"), parts, limits) {
+        Error(PartialDepthLimit(5)) => {},
+        _ => return Error("self-recursive partial must stop"),
+    }
+    // Five levels fit exactly: a partial chain that ends at depth 5 renders.
+    let mut chain = template.partials()
+    template.add_partial(mut chain, "p", tmpl("{{#n}}<{{>p}}>{{/n}}"))
+    let nested = data("{\"n\":{\"n\":{\"n\":{\"n\":{\"n\":false}}}}}")
+    let got = template.render_html(tmpl("{{>p}}"), nested, chain, limits) ?=> |_| "depth 5"
+    if got != "<<<<>>>>" {
+        return Error(got)
+    }
+    Ok(())
+}
+
+@test
+pub fn expansion_that_prints_nothing_still_stops_at_the_step_limit() -> Result[(), String] {
+    // Twelve nested sections over ten items: 10^12 visits and no output.
+    let mut source = string.new()
+    string.push_repeat(mut source, "{{#l}}", 12)
+    string.push_repeat(mut source, "{{/l}}", 12)
+    let ctx = data("{\"l\":[1,2,3,4,5,6,7,8,9,10]}")
+    let mut limits = template.render_limits()
+    limits.max_steps = 10000
+    match template.render_html(tmpl(source), ctx, template.partials(), limits) {
+        Error(StepLimit(10000)) => {},
+        _ => return Error("nested expansion must stop at max_steps"),
+    }
+    // The same fan-out through a partial chain stops the same way.
+    let mut parts = template.partials()
+    template.add_partial(mut parts, "a", tmpl("{{#l}}{{>b}}{{/l}}"))
+    template.add_partial(mut parts, "b", tmpl("{{#l}}{{>c}}{{/l}}"))
+    template.add_partial(mut parts, "c", tmpl("{{#l}}{{>d}}{{/l}}"))
+    template.add_partial(mut parts, "d", tmpl("{{#l}}{{#l}}{{#l}}{{#l}}{{/l}}{{/l}}{{/l}}{{/l}}"))
+    match template.render_html(tmpl("{{>a}}"), ctx, parts, limits) {
+        Error(StepLimit(10000)) => Ok(()),
+        _ => Error("partial expansion must stop at max_steps"),
+    }
+}
+
+@test
+pub fn output_never_passes_max_output_bytes() -> Result[(), String] {
+    let ctx = data("{\"l\":[1,2,3,4],\"s\":\"<>\"}")
+    let t = tmpl("{{#l}}{{s}}{{/l}}")
+    let mut limits = template.render_limits()
+    // Each item escapes to 8 bytes; 32 fit exactly, 31 do not.
+    limits.max_output_bytes = 32
+    let got = template.render_html(t, ctx, template.partials(), limits) ?=> |_| "32 bytes fit"
+    if got != "&lt;&gt;&lt;&gt;&lt;&gt;&lt;&gt;" {
+        return Error(got)
+    }
+    limits.max_output_bytes = 31
+    match template.render_html(t, ctx, template.partials(), limits) {
+        Error(OutputLimit(31)) => {},
+        _ => return Error("31 bytes must refuse"),
+    }
+    limits.max_depth = 1
+    match template.render_html(tmpl("{{#l}}{{#l}}{{/l}}{{/l}}"), ctx, template.partials(), limits) {
+        Error(DepthLimit(1)) => Ok(()),
+        _ => Error("nested sections past max_depth must refuse"),
+    }
+}
+
+@test
+pub fn nested_standalone_partials_accumulate_indentation() -> Result[(), String] {
+    let mut parts = template.partials()
+    template.add_partial(mut parts, "outer", tmpl("<\n  {{>inner}}\n>\n"))
+    template.add_partial(mut parts, "inner", tmpl("a\n\n{{x}}\n"))
+    let got = template.render_html(
+        tmpl("  {{>outer}}\nend"),
+        data("{\"x\":\"1\\n2\"}"),
+        parts,
+        template.render_limits(),
+    )
+        ?=> |_| "render"
+    // Textual model: inner's lines get four spaces, blank lines included; the
+    // interpolated newline does not.
+    if got != "  <\n    a\n    \n    1\n2\n  >\nend" {
+        return Error(std.json.quote(got))
+    }
+    Ok(())
+}
+
+@test
+pub fn compile_errors_name_the_offending_tag_site() -> Result[(), String] {
+    let limits = template.compile_limits()
+    let cases: Inline[
+        (String, u64, u64),
+        8,
+    ] = [
+        ("ab\n  {{x", 2, 3),
+        ("{{#a}}\n{{#b}}{{/a}}", 2, 7),
+        ("x{{/a}}", 1, 2),
+        ("\n\n {{#open}}", 3, 2),
+        ("x\n{{=a b c=}}", 2, 1),
+        ("{{= <% =}}", 1, 1),
+        ("é {{ }}", 1, 3),
+        ("{{a..b}}", 1, 1),
+    ]
+    let mut i: u64 = 0
+    for (source, line, col) in cases {
+        let e = compile_error(source, limits)
+        let ok = match (i, view e.kind) {
+            (0, UnclosedTag) => true,
+            (1, MismatchedClose(expected: x, found: y)) => x == "b" && y == "a",
+            (2, UnexpectedClose(n)) => n == "a",
+            (3, UnclosedSection(n)) => n == "open",
+            (4, InvalidDelimiters) => true,
+            (5, InvalidDelimiters) => true,
+            (6, EmptyTag) => true,
+            (7, InvalidName(n)) => n == "a..b",
+            _ => false,
+        }
+        if !ok || e.line != line || e.col != col {
+            return Error("\(source): \(e.line):\(e.col)")
+        }
+        i += 1
+    }
+    // After a delimiter change only the new delimiters open tags.
+    match compile_error("{{=<% %%>=}}<%x", limits).kind {
+        UnclosedTag => {},
+        _ => return Error("custom delimiters must apply after the change"),
+    }
+    let mut tight = template.compile_limits()
+    tight.max_depth = 2
+    match compile_error("{{#a}}{{#b}}{{#c}}{{/c}}{{/b}}{{/a}}", tight) {
+        e => match e.kind {
+            TooDeep => if e.line != 1 || e.col != 13 {
+                return Error("TooDeep site")
+            },
+            _ => return Error("third nested section must be TooDeep"),
+        },
+    }
+    tight.max_source_bytes = 3
+    match compile_error("abcd", tight).kind {
+        TooLarge(4) => Ok(()),
+        _ => Error("oversized source must be TooLarge"),
+    }
+}
