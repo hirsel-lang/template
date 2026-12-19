@@ -550,11 +550,7 @@ fn scalar_text(v: value.Value) -> Option[String] {
                 string.from("false")
             },
         ),
-        Int(n) => {
-            let mut s = string.new()
-            string.push_i64(mut s, n)
-            Some(take s)
-        },
+        Int(n) => Some("\(n)"),
         Float(x) => {
             if !float.is_finite(x) {
                 return None
