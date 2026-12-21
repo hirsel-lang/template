@@ -98,16 +98,16 @@ with the key.
 
 ```bash
 hirsel fmt --check .
-hirsel check . --locked
-hirsel test . --locked --rerun
-hirsel test . --locked --rerun --backend llvm
+hirsel check . --frozen
+hirsel test . --all --frozen --rerun --backend direct
 hirsel audit . --frozen
-tools/check-packed
 ```
 
-`tools/check-packed` packs the library, renders through it from
-`examples/consumer` as a dependent with an empty authority ceiling, and audits
-it, which exits 2 if the library reaches any authority. CI runs it with the package laws.
+CI also builds `examples/consumer` against the packed library with the
+shared consumer check from `hirsel-lang/testing` (see
+`.github/workflows/laws.yml`). The consumer renders through the archive as a
+dependent with an empty authority ceiling, `hirsel audit` exits 2 if the
+library reaches any authority, and the check tool verifies the receipt.
 
 `laws/spec_cases.hirsel` holds the 136 cases of `interpolation`, `sections`,
 `inverted`, `comments`, `delimiters` and `partials` from `mustache/spec`,
