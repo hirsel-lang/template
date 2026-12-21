@@ -106,8 +106,8 @@ tools/check-packed
 ```
 
 `tools/check-packed` packs the library, renders through it from
-`examples/consumer` as a dependent and checks that every export of `value`,
-`escape` and `template` audits as pure. CI runs it with the package laws.
+`examples/consumer` as a dependent with an empty authority ceiling, and audits
+it, which exits 2 if the library reaches any authority. CI runs it with the package laws.
 
 `laws/spec_cases.hirsel` holds the 136 cases of `interpolation`, `sections`,
 `inverted`, `comments`, `delimiters` and `partials` from `mustache/spec`,
