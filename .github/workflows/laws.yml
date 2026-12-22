@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@3500792fc2e122c3dc8c1ab70f0dba36bc0d5c5f
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
       checks: |
         git clone --quiet https://github.com/hirsel-lang/testing ci-testing
@@ -32,4 +32,16 @@ jobs:
         hirsel.ai/template@1/spec_laws/spec_inverted
         hirsel.ai/template@1/spec_laws/spec_partials
         hirsel.ai/template@1/spec_laws/spec_sections
+        hirsel.ai/template@1/engine_laws/attribute_escaping_leaves_only_alphanumerics_and_safe_punctuation
+        hirsel.ai/template@1/engine_laws/compile_errors_name_the_offending_tag_site
+        hirsel.ai/template@1/engine_laws/expansion_that_prints_nothing_still_stops_at_the_step_limit
+        hirsel.ai/template@1/engine_laws/html_escapes_every_markup_byte_and_text_mode_escapes_none
+        hirsel.ai/template@1/engine_laws/lists_and_maps_are_not_interpolated
+        hirsel.ai/template@1/engine_laws/nested_standalone_partials_accumulate_indentation
+        hirsel.ai/template@1/engine_laws/output_never_passes_max_output_bytes
+        hirsel.ai/template@1/engine_laws/recursive_partials_stop_at_the_partial_depth_limit
+        hirsel.ai/template@1/engine_laws/strict_mode_reports_missing_names_and_partials_with_sites
+        hirsel.ai/template@1/value_laws/json_numbers_keep_integers_exact_and_floats_shortest
+        hirsel.ai/template@1/value_laws/json_objects_keep_first_position_and_last_value
+        hirsel.ai/template@1/value_laws/set_replaces_the_first_entry_in_place
       floors: '{".": 18}'
