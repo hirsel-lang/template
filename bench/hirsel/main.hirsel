@@ -1,0 +1,84 @@
+//! The Hirsel side of each case. usage: bench CASE ROUNDS
+
+const ROWS: u64 = 10000
+
+const LIST: String =
+    "<ul>\n{{#rows}}<li class=\"{{kind}}\">{{name}}: {{note}} ({{count}})</li>\n{{/rows}}</ul>\n"
+
+fn report(out: Stdout, name: String, rounds: u64, ns: u64, html: Bytes) -> () waits {
+    let mut check = 0u64
+    for b in html {
+        check = int.wrapping_add(int.wrapping_mul(check, 31), int.widen(b))
+    }
+    let got = list.len(html)
+    result
+        .unwrap(stdout.write(
+        out, "{\"case\":\"\(name)\",\"rounds\":\(rounds),\"ns\":\(ns),\"got\":\"\(got)\",\"check\":\"\(check)\"}\n",
+    ))
+}
+
+fn limits() -> template.RenderLimits {
+    let base = template.render_limits()
+    take base with { max_output_bytes: 1073741824, max_steps: 1073741824 }
+}
+
+fn rows() -> template.value.Value {
+    let mut items: List[template.value.Value] = list.new()
+    for i in 0 .. ROWS {
+        list.push(
+            mut items,
+            template
+                .value
+                .map_of([
+                template.value.entry("kind", template.value.text("open")),
+                template.value.entry("name", template.value.text("ticket-\(i)")),
+                template.value.entry("note", template.value.text("open & waiting < 3 days")),
+                template.value.entry("count", template.value.int(int.narrow(i))),
+            ]),
+        )
+    }
+    template.value.map_of([template.value.entry("rows", template.value.list(take items))])
+}
+
+// Text with a tag in every line.
+fn page() -> String {
+    let mut source = string.new()
+    for i in 0 .. ROWS {
+        string.push(mut source, "Line \(i) of a page, for {{name}} with {{&raw}} in it.\n")
+    }
+    source
+}
+
+pub fn main(argv: Args, out: Stdout, clock: Clock) -> Result[(), String] waits {
+    let name = string.from(option.unwrap(args.get(argv, 0)))
+    let rounds: u64 = result.unwrap(int.parse_uint(option.unwrap(args.get(argv, 1)), 10))
+    let data = if name == "list" {
+        rows()
+    } else {
+        template
+            .value
+            .map_of([
+            template.value.entry("name", template.value.text("R&D")),
+            template.value.entry("raw", template.value.text("<b>all</b>")),
+        ])
+    }
+    let source = if name == "list" {
+        string.from(LIST)
+    } else {
+        page()
+    }
+    let none = template.partials()
+    let once = result.unwrap(template.compile(source, template.compile_limits()))
+    let mut done = string.new()
+    let start = host.mono_ns(clock)
+    for _ in 0u64 .. rounds {
+        done = if name == "compile" {
+            let fresh = result.unwrap(template.compile(source, template.compile_limits()))
+            result.unwrap(template.render_html(fresh, data, none, limits()))
+        } else {
+            result.unwrap(template.render_html(once, data, none, limits()))
+        }
+    }
+    report(out, name, rounds, host.mono_ns(clock) - start, string.as_bytes(done))
+    Ok(())
+}
