@@ -99,7 +99,7 @@ with the key.
 ```bash
 hirsel fmt --check .
 hirsel check . --frozen
-hirsel test . --all --frozen --rerun --backend direct
+hirsel test . --all --frozen --rerun
 hirsel audit . --frozen
 ```
 
