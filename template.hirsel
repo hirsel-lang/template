@@ -14,8 +14,7 @@ pub type CompileLimits {
     max_source_bytes: u64,
     /// Most tags (of any kind) in one source.
     max_tags: u64,
-    /// Deepest section nesting. Parsing, rendering and dropping a template
-    /// recurse, so a limit in the tens of thousands can exhaust the stack.
+    /// Deepest section nesting.
     max_depth: u64,
 }
 
@@ -58,56 +57,60 @@ pub type CompileError {
 // ---------------------------------------------------------------------------
 // The compiled tree
 
+// A tag that starts at source byte `at` and is named by bytes `from .. to`. The first
+// dotted segment of the name is `first` bytes long, or none for the name `.`.
 type Tag {
-    name: String,
-    path: List[String],
-    line: u64,
-    col: u64,
+    at: u64,
+    from: u64,
+    to: u64,
+    first: u64,
 }
 
+// Nodes in source order. A section's body is the nodes after it, up to `end`.
 type Node =
-    Lit(String)
+    Lit(u64, u64)
     | Var(tag: Tag, escape: bool)
-    | Section(tag: Tag, inverted: bool, body: List[Node])
-    | Partial(tag: Tag, indent: String, standalone: bool)
+    | Section(tag: Tag, inverted: bool, end: u64)
+    // `indent` is where the indentation before a standalone tag starts.
+    | Partial(tag: Tag, indent: u64, standalone: bool)
 
 /// A compiled template. Compile once, render many times.
 pub opaque type Template {
+    source: String,
     nodes: List[Node],
+}
+
+fn name_of(source: String, tag: Tag) -> View[String] in source {
+    string.slice(source, tag.from, tag.to)
+}
+
+/// The line and column of byte `at`.
+fn site(source: String, at: u64) -> (u64, u64) {
+    let raw = string.as_bytes(source)
+    let mut line: u64 = 1
+    let mut col: u64 = 1
+    for i in 0u64 .. at {
+        let c = raw[i]
+        if c == b'\n' {
+            line += 1
+            col = 1
+        } else if c < 128 || c >= 192 {
+            col += 1
+        }
+    }
+    (line, col)
 }
 
 // ---------------------------------------------------------------------------
 // Parsing
 
-type Pos {
-    at: u64,
-    line: u64,
-    col: u64,
-}
-
-fn advance(mut p: Pos, raw: Bytes, to: u64) {
-    while p.at < to {
-        let c = raw[p.at]
-        if c == b'\n' {
-            p.line += 1
-            p.col = 1
-        } else if c < 128 || c >= 192 {
-            p.col += 1
-        }
-        p.at += 1
-    }
-}
-
-fn fail_at[T](take kind: CompileErrorKind, p: Pos) -> Result[T, CompileError] {
-    Error(CompileError(kind: take kind, line: p.line, col: p.col))
+fn fail_at[T](take kind: CompileErrorKind, source: String, at: u64) -> Result[T, CompileError] {
+    let (line, col) = site(source, at)
+    Error(CompileError(kind: take kind, line: line, col: col))
 }
 
 fn is_space(c: u8) -> bool {
     c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' || c == 11 || c == 12
-}
-
-fn trimmed(s: String, lo: u64, hi: u64) -> String {
-    string.from(string.trim_ascii(string.slice(s, lo, hi)))
 }
 
 /// Start of the line holding `at` when only spaces and tabs precede `at` on it.
@@ -146,39 +149,39 @@ fn line_end(raw: Bytes, at: u64) -> Option[u64] {
     Some(n)
 }
 
-fn split_path(name: String) -> Option[List[String]] {
-    let mut path: List[String] = list.new()
+/// The length of the first dotted segment of `name`, 0 for the name `.`, or `None` when a
+/// segment is empty or holds whitespace.
+fn first_segment(name: String) -> Option[u64] {
     if name == "." {
-        return Some(take path)
+        return Some(0)
     }
-    for c in string.as_bytes(name) {
+    let raw = string.as_bytes(name)
+    let n = list.len(raw)
+    let mut first = n
+    let mut from: u64 = 0
+    for i in 0u64 .. n {
+        let c = raw[i]
         if is_space(c) {
             return None
         }
-    }
-    let n = string.byte_len(name)
-    let mut from: u64 = 0
-    loop {
-        match string.find(name, from, ".") {
-            Some(i) => {
-                if i == from {
-                    return None
-                }
-                list.push(mut path, string.from(string.slice(name, from, i)))
-                from = i + 1
-            },
-            None => {
-                if from == n {
-                    return None
-                }
-                list.push(mut path, string.from(string.slice(name, from, n)))
-                return Some(take path)
-            },
+        if c == b'.' {
+            if i == from {
+                return None
+            }
+            if first == n {
+                first = i
+            }
+            from = i + 1
         }
     }
+    if from == n {
+        return None
+    }
+    Some(first)
 }
 
-fn parse_delimiters(spec: String) -> Option[(String, String)] {
+/// Where the opening delimiter in `spec` ends and the closing one starts.
+fn parse_delimiters(spec: String) -> Option[(u64, u64)] {
     let raw = string.as_bytes(spec)
     let n = list.len(raw)
     let mut a_end: u64 = 0
@@ -189,42 +192,63 @@ fn parse_delimiters(spec: String) -> Option[(String, String)] {
     while b_start < n && is_space(raw[b_start]) {
         b_start += 1
     }
-    let mut b_end = b_start
-    while b_end < n && !is_space(raw[b_end]) {
-        b_end += 1
-    }
-    if a_end == 0 || b_start == a_end || b_end == b_start || b_end != n {
+    if a_end == 0 || b_start == a_end || b_start == n {
         return None
     }
-    let open = string.from(string.slice(spec, 0, a_end))
-    let close = string.from(string.slice(spec, b_start, b_end))
-    if string.contains(open, "=") || string.contains(close, "=") {
-        return None
+    for i in 0u64 .. n {
+        if raw[i] == b'=' || i >= b_start && is_space(raw[i]) {
+            return None
+        }
     }
-    Some((take open, take close))
+    Some((a_end, b_start))
 }
 
-type Frame {
+/// The first `close` at or after `from`, or with a `lead` byte the first `lead` right
+/// before a `close`.
+fn find_close(source: String, from: u64, lead: Option[u8], close: String) -> Option[u64] {
+    let Some(b) = lead else {
+        return string.find(source, from, close)
+    }
+    let raw = string.as_bytes(source)
+    let mut at = from
+    while let Some(i) = string.find(source, at, close) {
+        if i > from && raw[i - 1] == b {
+            return Some(i - 1)
+        }
+        at = i + 1
+    }
+    None
+}
+
+// An open section: its tag and its node.
+type Open {
     tag: Tag,
     inverted: bool,
-    nodes: List[Node],
+    node: u64,
 }
 
 type Kind = KVar(bool) | KOpen(bool) | KClose | KPartial | KComment | KDelims
 
-fn make_tag(name: String, p: Pos, dotted: bool) -> Result[Tag, CompileError] {
-    if string.is_empty(name) {
-        return fail_at(EmptyTag, p)
+fn make_tag(
+    source: String,
+    at: u64,
+    from: u64,
+    to: u64,
+    dotted: bool,
+) -> Result[Tag, CompileError] {
+    if from == to {
+        return fail_at(EmptyTag, source, at)
     }
-    let path = if dotted {
-        match split_path(name) {
-            Some(take path) => take path,
-            None => return fail_at(InvalidName(string.from(name)), p),
+    let name = string.slice(source, from, to)
+    let first = if dotted {
+        match first_segment(name) {
+            Some(n) => n,
+            None => return fail_at(InvalidName(string.from(name)), source, at),
         }
     } else {
-        list.new()
+        to - from
     }
-    Ok(Tag(name: string.from(name), path: take path, line: p.line, col: p.col))
+    Ok(Tag(at: at, from: from, to: to, first: first))
 }
 
 /// Parses `source` into a template, or reports the first syntax error with
@@ -232,13 +256,12 @@ fn make_tag(name: String, p: Pos, dotted: bool) -> Result[Tag, CompileError] {
 pub fn compile(source: String, limits: CompileLimits) -> Result[Template, CompileError] {
     let raw = string.as_bytes(source)
     let n = list.len(raw)
-    let mut pos = Pos(at: 0, line: 1, col: 1)
     if n > limits.max_source_bytes {
-        return fail_at(TooLarge(n), pos)
+        return fail_at(TooLarge(n), source, 0)
     }
     let mut open = string.from("{{")
     let mut close = string.from("}}")
-    let mut stack: List[Frame] = list.new()
+    let mut stack: List[Open] = list.new()
     let mut nodes: List[Node] = list.new()
     let mut text_from: u64 = 0
     let mut at: u64 = 0
@@ -247,12 +270,12 @@ pub fn compile(source: String, limits: CompileLimits) -> Result[Template, Compil
         let Some(start) = string.find(source, at, open) else {
             break
         }
-        advance(mut pos, raw, start)
         tags += 1
         if tags > limits.max_tags {
-            return fail_at(TooManyTags, pos)
+            return fail_at(TooManyTags, source, start)
         }
-        let mut q = start + string.byte_len(open)
+        let after_open = start + string.byte_len(open)
+        let mut q = after_open
         while q < n && is_space(raw[q]) {
             q += 1
         }
@@ -261,27 +284,32 @@ pub fn compile(source: String, limits: CompileLimits) -> Result[Template, Compil
         } else {
             0
         }
-        let (kind, body_from, closer) = match sigil {
-            b'{' => (KVar(false), q + 1, "}\(close)"),
-            b'&' => (KVar(false), q + 1, string.from(close)),
-            b'#' => (KOpen(false), q + 1, string.from(close)),
-            b'^' => (KOpen(true), q + 1, string.from(close)),
-            b'/' => (KClose, q + 1, string.from(close)),
-            b'>' => (KPartial, q + 1, string.from(close)),
-            b'!' => (KComment, q + 1, string.from(close)),
-            b'=' => (KDelims, q + 1, "=\(close)"),
-            _ => (KVar(true), start + string.byte_len(open), string.from(close)),
+        let (kind, body_from, lead) = match sigil {
+            b'{' => (KVar(false), q + 1, Some(b'}')),
+            b'&' => (KVar(false), q + 1, None),
+            b'#' => (KOpen(false), q + 1, None),
+            b'^' => (KOpen(true), q + 1, None),
+            b'/' => (KClose, q + 1, None),
+            b'>' => (KPartial, q + 1, None),
+            b'!' => (KComment, q + 1, None),
+            b'=' => (KDelims, q + 1, Some(b'=')),
+            _ => (KVar(true), after_open, None),
         }
-        let Some(body_to) = string.find(source, body_from, closer) else {
-            return fail_at(UnclosedTag, pos)
+        let Some(body_to) = find_close(source, body_from, lead, close) else {
+            return fail_at(UnclosedTag, source, start)
         }
-        let tag_end = body_to + string.byte_len(closer)
+        let tag_end = body_to
+            + string.byte_len(close)
+            + if lead == None {
+                0
+            } else {
+                1
+            }
         let standalone_kind = match kind {
             KVar(_) => false,
             _ => true,
         }
         let mut lit_to = start
-        let mut indent = string.new()
         let mut standalone = false
         at = tag_end
         if standalone_kind {
@@ -289,73 +317,74 @@ pub fn compile(source: String, limits: CompileLimits) -> Result[Template, Compil
                 if let Some(le) = line_end(raw, tag_end) {
                     standalone = true
                     lit_to = ls
-                    indent = string.from(string.slice(source, ls, start))
                     at = le
                 }
             }
         }
         if lit_to > text_from {
-            list.push(mut nodes, Lit(string.from(string.slice(source, text_from, lit_to))))
+            list.push(mut nodes, Lit(text_from, lit_to))
         }
         text_from = at
-        let name = trimmed(source, body_from, body_to)
+        let mut from = body_from
+        let mut to = body_to
+        while from < to && int.is_ascii_whitespace(raw[from]) {
+            from += 1
+        }
+        while to > from && int.is_ascii_whitespace(raw[to - 1]) {
+            to -= 1
+        }
         match kind {
             KVar(escape) => {
-                let tag = make_tag(name, pos, true)?
-                list.push(mut nodes, Var(tag: take tag, escape: escape))
+                let tag = make_tag(source, start, from, to, true)?
+                list.push(mut nodes, Var(tag: tag, escape: escape))
             },
             KOpen(inverted) => {
                 if list.len(stack) >= limits.max_depth {
-                    return fail_at(TooDeep, pos)
+                    return fail_at(TooDeep, source, start)
                 }
-                let tag = make_tag(name, pos, true)?
-                let outer = take nodes
-                nodes = list.new()
-                list.push(mut stack, Frame(tag: take tag, inverted: inverted, nodes: take outer))
+                let tag = make_tag(source, start, from, to, true)?
+                list.push(mut stack, Open(tag: tag, inverted: inverted, node: list.len(nodes)))
+                list.push(mut nodes, Section(tag: tag, inverted: inverted, end: 0))
             },
             KClose => {
-                let Some(take frame) = list.pop(mut stack) else {
-                    return fail_at(UnexpectedClose(take name), pos)
+                let name = string.slice(source, from, to)
+                let Some(section) = list.pop(mut stack) else {
+                    return fail_at(UnexpectedClose(string.from(name)), source, start)
                 }
-                if frame.tag.name != name {
+                let expected = name_of(source, section.tag)
+                if expected != name {
                     return fail_at(
-                        MismatchedClose(expected: string.from(frame.tag.name), found: take name),
-                        pos,
+                        MismatchedClose(expected: string.from(expected), found: string.from(name)),
+                        source,
+                        start,
                     )
                 }
-                let Frame(tag: take tag, inverted: inverted, nodes: take outer) = take frame
-                let body = take nodes
-                nodes = take outer
-                list.push(mut nodes, Section(tag: take tag, inverted: inverted, body: take body))
+                nodes[
+                    section.node
+                ] = Section(tag: section.tag, inverted: section.inverted, end: list.len(nodes))
             },
             KPartial => {
-                let tag = make_tag(name, pos, false)?
-                list.push(
-                    mut nodes,
-                    Partial(tag: take tag, indent: take indent, standalone: standalone),
-                )
+                let tag = make_tag(source, start, from, to, false)?
+                list.push(mut nodes, Partial(tag: tag, indent: lit_to, standalone: standalone))
             },
             KComment => {},
             KDelims => {
-                let Some((take o, take c)) = parse_delimiters(name) else {
-                    return fail_at(InvalidDelimiters, pos)
+                let Some((a_end, b_start)) = parse_delimiters(string.slice(source, from, to)) else {
+                    return fail_at(InvalidDelimiters, source, start)
                 }
-                open = take o
-                close = take c
+                open = string.from(string.slice(source, from, from + a_end))
+                close = string.from(string.slice(source, from + b_start, to))
             },
         }
     }
     if text_from < n {
-        list.push(mut nodes, Lit(string.from(string.slice(source, text_from, n))))
+        list.push(mut nodes, Lit(text_from, n))
     }
-    if let Some(frame) = list.pop(mut stack) {
-        return Error(CompileError(
-            kind: UnclosedSection(string.from(frame.tag.name)),
-            line: frame.tag.line,
-            col: frame.tag.col,
-        ))
+    if let Some(section) = list.pop(mut stack) {
+        let name = string.from(name_of(source, section.tag))
+        return fail_at(UnclosedSection(take name), source, section.tag.at)
     }
-    Ok(Template(nodes: take nodes))
+    Ok(Template(source: string.from(source), nodes: take nodes))
 }
 
 // ---------------------------------------------------------------------------
@@ -396,7 +425,8 @@ pub fn compile_partial(
 pub type RenderLimits {
     /// Largest output, in bytes. Output never exceeds it.
     max_output_bytes: u64,
-    /// Deepest nesting of sections and partials while rendering.
+    /// Deepest nesting of sections and partials while rendering. Rendering
+    /// recurses, so a limit in the tens of thousands can exhaust the stack.
     max_depth: u64,
     /// Deepest nesting of partials, so recursive partials stop.
     max_partial_depth: u64,
@@ -594,9 +624,14 @@ fn key_index(v: value.Value, key: String) -> Option[u64] {
 
 /// The path of `tag` in the context stack: the innermost frame holding the
 /// first segment, then each later segment inside it.
-fn lookup(root: value.Value, stack: List[List[u64]], path: List[String]) -> Option[List[u64]] {
+fn lookup(
+    root: value.Value,
+    stack: List[List[u64]],
+    source: String,
+    tag: Tag,
+) -> Option[List[u64]] {
     let mut fi = list.len(stack)
-    if list.is_empty(path) {
+    if tag.first == 0 {
         let mut top: List[u64] = list.new()
         if fi > 0 {
             list.append(mut top, stack[fi - 1])
@@ -606,12 +641,20 @@ fn lookup(root: value.Value, stack: List[List[u64]], path: List[String]) -> Opti
     while fi > 0 {
         fi -= 1
         let frame = view stack[fi]
-        if let Some(first) = key_index(at(root, frame, 0), path[0]) {
-            let mut p: List[u64] = list.with_capacity(list.len(frame) + list.len(path))
+        if let Some(
+            first,
+        ) = key_index(at(root, frame, 0), string.slice(source, tag.from, tag.from + tag.first)) {
+            let mut p: List[u64] = list.with_capacity(list.len(frame) + 1)
             list.append(mut p, frame)
             list.push(mut p, first)
-            for s in 1u64 .. list.len(path) {
-                match key_index(at(root, p, 0), path[s]) {
+            let mut end = tag.from + tag.first
+            while end < tag.to {
+                let from = end + 1
+                end = option.unwrap_or(
+                    list.find_byte(string.as_bytes(source), from, tag.to, b'.'),
+                    tag.to,
+                )
+                match key_index(at(root, p, 0), string.slice(source, from, end)) {
                     Some(i) => list.push(mut p, i),
                     None => return None,
                 }
@@ -631,9 +674,10 @@ fn truthy(v: value.Value) -> bool {
     }
 }
 
-fn missing(st: State, tag: Tag) -> Result[(), RenderError] {
+fn missing(st: State, source: String, tag: Tag) -> Result[(), RenderError] {
     if st.limits.strict_missing {
-        return Error(MissingKey(name: string.from(tag.name), line: tag.line, col: tag.col))
+        let (line, col) = site(source, tag.at)
+        return Error(MissingKey(name: string.from(name_of(source, tag)), line: line, col: col))
     }
     Ok(())
 }
@@ -646,10 +690,16 @@ fn enter(mut st: State) -> Result[(), RenderError] {
     Ok(())
 }
 
-fn render_var(mut st: State, root: value.Value, tag: Tag, escape: bool) -> Result[(), RenderError] {
+fn render_var(
+    mut st: State,
+    root: value.Value,
+    source: String,
+    tag: Tag,
+    escape: bool,
+) -> Result[(), RenderError] {
     flush_indent(mut st)?
-    let Some(p) = lookup(root, st.stack, tag.path) else {
-        return missing(st, tag)
+    let Some(p) = lookup(root, st.stack, source, tag) else {
+        return missing(st, source, tag)
     }
     let v = at(root, p, 0)
     match v {
@@ -660,7 +710,10 @@ fn render_var(mut st: State, root: value.Value, tag: Tag, escape: bool) -> Resul
         },
         _ => match scalar_text(v) {
             Some(s) => emit(mut st, s),
-            None => Error(NotScalar(name: string.from(tag.name), line: tag.line, col: tag.col)),
+            None => {
+                let (line, col) = site(source, tag.at)
+                Error(NotScalar(name: string.from(name_of(source, tag)), line: line, col: col))
+            },
         },
     }
 }
@@ -669,15 +722,17 @@ fn render_section(
     mut st: State,
     root: value.Value,
     partials: Partials,
+    t: Template,
     tag: Tag,
     inverted: bool,
-    body: List[Node],
+    from: u64,
+    to: u64,
 ) -> Result[(), RenderError] {
-    let Some(p) = lookup(root, st.stack, tag.path) else {
-        missing(st, tag)?
+    let Some(p) = lookup(root, st.stack, t.source, tag) else {
+        missing(st, t.source, tag)?
         if inverted {
             enter(mut st)?
-            render_nodes(mut st, root, partials, body)?
+            render_nodes(mut st, root, partials, t, from, to)?
             st.depth -= 1
         }
         return Ok(())
@@ -686,7 +741,7 @@ fn render_section(
     if inverted {
         if !truthy(v) {
             enter(mut st)?
-            render_nodes(mut st, root, partials, body)?
+            render_nodes(mut st, root, partials, t, from, to)?
             st.depth -= 1
         }
         return Ok(())
@@ -703,7 +758,7 @@ fn render_section(
                 list.append(mut frame, p)
                 list.push(mut frame, i)
                 list.push(mut st.stack, take frame)
-                render_nodes(mut st, root, partials, body)?
+                render_nodes(mut st, root, partials, t, from, to)?
                 let _ = list.pop(mut st.stack)
             }
         },
@@ -711,7 +766,7 @@ fn render_section(
             let mut frame: List[u64] = list.new()
             list.append(mut frame, p)
             list.push(mut st.stack, take frame)
-            render_nodes(mut st, root, partials, body)?
+            render_nodes(mut st, root, partials, t, from, to)?
             let _ = list.pop(mut st.stack)
         },
     }
@@ -723,13 +778,16 @@ fn render_partial(
     mut st: State,
     root: value.Value,
     partials: Partials,
+    source: String,
     tag: Tag,
     indent: String,
     standalone: bool,
 ) -> Result[(), RenderError] {
-    let Some(t) = map.get(partials.by_name, tag.name) else {
+    let name = name_of(source, tag)
+    let Some(t) = map.get(partials.by_name, name) else {
         if st.limits.strict_missing {
-            return Error(MissingPartial(name: string.from(tag.name), line: tag.line, col: tag.col))
+            let (line, col) = site(source, tag.at)
+            return Error(MissingPartial(name: string.from(name), line: line, col: col))
         }
         return Ok(())
     }
@@ -747,7 +805,7 @@ fn render_partial(
     }
     let outer = replace(mut st.indent, take inner)
     st.pending = true
-    render_nodes(mut st, root, partials, t.nodes)?
+    render_nodes(mut st, root, partials, t, 0, list.len(t.nodes))?
     let _ = replace(mut st.indent, take outer)
     st.pending = standalone
     st.partial_depth -= 1
@@ -759,23 +817,28 @@ fn render_nodes(
     mut st: State,
     root: value.Value,
     partials: Partials,
-    nodes: List[Node],
+    t: Template,
+    from: u64,
+    to: u64,
 ) -> Result[(), RenderError] {
-    for node in nodes {
+    let mut i = from
+    while i < to {
         step(mut st)?
-        match node {
-            Lit(s) => emit_lit(mut st, s)?,
-            Var(tag: tag, escape: escape) => render_var(mut st, root, tag, escape && st.html)?,
-            Section(
-                tag: tag,
-                inverted: inverted,
-                body: body,
-            ) => render_section(mut st, root, partials, tag, inverted, body)?,
-            Partial(
-                tag: tag,
-                indent: indent,
-                standalone: standalone,
-            ) => render_partial(mut st, root, partials, tag, indent, standalone)?,
+        let node = i
+        i += 1
+        match t.nodes[node] {
+            Lit(a, b) => emit_lit(mut st, string.slice(t.source, a, b))?,
+            Var(tag: tag, escape: escape) => {
+                render_var(mut st, root, t.source, tag, escape && st.html)?
+            },
+            Section(tag: tag, inverted: inverted, end: end) => {
+                render_section(mut st, root, partials, t, tag, inverted, i, end)?
+                i = end
+            },
+            Partial(tag: tag, indent: indent, standalone: standalone) => {
+                let before = string.slice(t.source, indent, tag.at)
+                render_partial(mut st, root, partials, t.source, tag, before, standalone)?
+            },
         }
     }
     Ok(())
@@ -801,7 +864,7 @@ fn render(
         indent: string.new(),
         pending: true,
     )
-    render_nodes(mut st, ctx, partials, t.nodes)?
+    render_nodes(mut st, ctx, partials, t, 0, list.len(t.nodes))?
     Ok(replace(mut st.out, string.new()))
 }
 

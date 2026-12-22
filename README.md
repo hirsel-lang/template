@@ -43,8 +43,7 @@ with the key.
 
 - `compile(source, limits)` parses once into a reusable `Template`.
   `compile_limits()` allows 1 MiB of source, 65 536 tags and 64 nested
-  sections. Raising `max_depth` into the tens of thousands can exhaust the
-  stack. A `CompileError` gives a `kind` and the 1-based `line`/`col`
+  sections. A `CompileError` gives a `kind` and the 1-based `line`/`col`
   (columns count Unicode scalars) of the offending tag. The kinds are
   `TooLarge`, `TooManyTags`, `TooDeep`, `UnclosedTag`, `EmptyTag`,
   `InvalidName`, `InvalidDelimiters`, `UnclosedSection`, `UnexpectedClose` and
@@ -63,6 +62,8 @@ with the key.
   partials), `max_partial_depth`, `max_steps` (one per node visited and one per
   list item) and `strict_missing`. `render_limits()` sets 1 MiB, 64, 16, one
   million and false. `strict_limits()` is the same with `strict_missing` set.
+  Rendering recurses, so raising `max_depth` into the tens of thousands can
+  exhaust the stack.
 - A `RenderError` is one of `MissingKey(name, line, col)` and
   `MissingPartial(name, line, col)`, raised only with `strict_missing`;
   `NotScalar(name, line, col)` when a tag interpolates a list, a map or a
