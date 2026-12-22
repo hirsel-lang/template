@@ -4,8 +4,8 @@ pkg_v1.Lock(
         ("hirsel.ai/template@1", LockRow(
             kind: Published(
                 version: "1.0.0",
-                root: "sha256:ba3946665c9ee49a6c9593f7f4f51e9cf789724c52159bcf8e44db0a6e46b099",
-                source: Git(url: "https://github.com/hirsel-lang/template", rev: "3694211e830f08ac1bdc8aedd9c58d1f9dbef49b"),
+                root: "sha256:ab7ea468a29937439510e9c2c7b1781cfe878d71c090a59f0b99f6e574ec43e7",
+                source: Git(url: "https://github.com/hirsel-lang/template", rev: "b535c1c74832f662ee5852a380d8947f278b19a8"),
             ),
             edges: ["std@1"],
         )),
