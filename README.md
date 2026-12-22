@@ -43,7 +43,8 @@ with the key.
 
 - `compile(source, limits)` parses once into a reusable `Template`.
   `compile_limits()` allows 1 MiB of source, 65 536 tags and 64 nested
-  sections. A `CompileError` gives a `kind` and the 1-based `line`/`col`
+  sections. Raising `max_depth` into the tens of thousands can exhaust the
+  stack. A `CompileError` gives a `kind` and the 1-based `line`/`col`
   (columns count Unicode scalars) of the offending tag. The kinds are
   `TooLarge`, `TooManyTags`, `TooDeep`, `UnclosedTag`, `EmptyTag`,
   `InvalidName`, `InvalidDelimiters`, `UnclosedSection`, `UnexpectedClose` and
@@ -53,6 +54,9 @@ with the key.
   compiled on their own, so they never inherit the caller's delimiters.
 - `render_html(t, ctx, partials, limits)` escapes `&`, `<`, `>`, `"` and `'`
   in `{{name}}`. `{{{name}}}` and `{{& name}}` insert the value unescaped.
+  Escaping does not depend on where the tag stands: element content and quoted
+  attribute values are safe, while script, style, URL and unquoted attribute
+  positions are not.
 - `render_text(t, ctx, partials, limits)` escapes nothing, for CLI output,
   configuration and code generation.
 - `RenderLimits` holds `max_output_bytes`, `max_depth` (nested sections and

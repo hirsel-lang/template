@@ -32,6 +32,11 @@ jobs:
         hirsel.ai/template@1/spec_laws/spec_inverted
         hirsel.ai/template@1/spec_laws/spec_partials
         hirsel.ai/template@1/spec_laws/spec_sections
+        hirsel.ai/template@1/engine_laws/a_name_is_missing_only_when_no_frame_holds_it
+        hirsel.ai/template@1/engine_laws/default_nesting_limits_are_exact_for_sections_and_partial_cycles
+        hirsel.ai/template@1/engine_laws/escaped_values_cannot_leave_their_output_context
+        hirsel.ai/template@1/engine_laws/large_lists_and_templates_finish_in_linear_work
+        hirsel.ai/template@1/engine_laws/render_errors_carry_the_site_inside_the_partial_that_failed
         hirsel.ai/template@1/engine_laws/attribute_escaping_leaves_only_alphanumerics_and_safe_punctuation
         hirsel.ai/template@1/engine_laws/compile_errors_name_the_offending_tag_site
         hirsel.ai/template@1/engine_laws/expansion_that_prints_nothing_still_stops_at_the_step_limit
@@ -44,4 +49,4 @@ jobs:
         hirsel.ai/template@1/value_laws/json_numbers_keep_integers_exact_and_floats_shortest
         hirsel.ai/template@1/value_laws/json_objects_keep_first_position_and_last_value
         hirsel.ai/template@1/value_laws/set_replaces_the_first_entry_in_place
-      floors: '{".": 18}'
+      floors: '{".": 23}'

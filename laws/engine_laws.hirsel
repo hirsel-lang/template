@@ -265,3 +265,266 @@ pub fn compile_errors_name_the_offending_tag_site() -> Result[(), String] {
         _ => Error("oversized source must be TooLarge"),
     }
 }
+
+/// Undoes the character references `escape` writes; anything else after `&` fails.
+fn unescape(s: String) -> String {
+    let mut out: Bytes = list.new()
+    let raw = string.as_bytes(s)
+    let mut i: u64 = 0
+    while i < list.len(raw) {
+        if raw[i] != b'&' {
+            list.push(mut out, raw[i])
+            i += 1
+            continue
+        }
+        let Some(end) = string.find(s, i, ";") else {
+            fail("bare ampersand in \(s)")
+        }
+        let name = string.slice(s, i + 1, end)
+        let c: u8 = match name {
+            "amp" => b'&',
+            "lt" => b'<',
+            "gt" => b'>',
+            "quot" => b'"',
+            "#39" => b'\'',
+            _ => {
+                if !string.starts_with(name, "#x") {
+                    fail("reference \(name)")
+                }
+                hex(raw[i + 3]) * 16 + hex(raw[i + 4])
+            },
+        }
+        list.push(mut out, c)
+        i = end + 1
+    }
+    match string.from_utf8(take out) {
+        Ok(take s) => take s,
+        Error(_) => fail("utf-8"),
+    }
+}
+
+fn hex(c: u8) -> u8 {
+    if c >= b'A' {
+        c - b'A' + 10
+    } else {
+        c - b'0'
+    }
+}
+
+fn holds_any(s: String, stops: String) -> bool {
+    for c in string.as_bytes(s) {
+        for stop in string.as_bytes(stops) {
+            if c == stop {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Every ASCII scalar, then scalars of two, three and four bytes.
+fn every_ascii() -> String {
+    let mut raw: Bytes = list.new()
+    for c in 0u8 .. 128 {
+        list.push(mut raw, c)
+    }
+    match string.from_utf8(take raw) {
+        Ok(take s) => "\(s)é\u{2028}\u{1f600}",
+        Error(_) => fail("ascii"),
+    }
+}
+
+@test
+pub fn escaped_values_cannot_leave_their_output_context() -> Result[(), String] {
+    let payload = every_ascii()
+    let mut parts = template.partials()
+    template.add_partial(mut parts, "p", tmpl("{{x}}"))
+    // The escape mode follows the value into sections, items and partials.
+    let paths: Inline[String, 4] = ["{{x}}", "{{#l}}{{.}}{{/l}}", "{{>p}}", "{{#m}}{{>p}}{{/m}}"]
+    for source in paths {
+        let ctx = value
+            .map_of([
+            value.entry("x", value.text(payload)),
+            value.entry("l", value.list([value.text(payload)])),
+            value.entry("m", value.map_of([value.entry("x", value.text(payload))])),
+        ])
+        let got = template.render_html(tmpl(source), ctx, parts, template.render_limits())
+            ?=> |_| "\(source): render"
+        // WHATWG HTML: `<` ends text, the matching quote ends a quoted value.
+        if holds_any(got, "<>\"'") || unescape(got) != payload {
+            return Error("\(source): \(got)")
+        }
+    }
+    // An unquoted attribute value also ends at whitespace and `>`, and the
+    // parser treats quotes, `<`, `=` and a backtick inside one as errors.
+    let attr = escape.html_attr(payload)
+    if holds_any(attr, " \t\n\u{c}\r<>\"'=`/") || unescape(attr) != payload {
+        return Error("html_attr: \(attr)")
+    }
+    Ok(())
+}
+
+@test
+pub fn a_name_is_missing_only_when_no_frame_holds_it() -> Result[(), String] {
+    let ctx = data(
+        "{\"n\":\"outer\",\"s\":\"text\",\"a\":{\"n\":null,\"f\":false,\"e\":\"\",\"z\":0},\"l\":[{\"n\":1},{}]}",
+    )
+    // Source, lenient output, and the name strict mode reports ("" for none).
+    let cases: Inline[(String, String, String), 13] = [
+        // A null, false or empty value in an inner frame hides the outer one.
+        ("{{#a}}[{{n}}]{{/a}}", "[]", ""),
+        ("{{#a}}{{^n}}none{{/n}}{{#n}}some{{/n}}{{/a}}", "none", ""),
+        ("{{#a}}{{^f}}no{{/f}}{{f}}{{/a}}", "nofalse", ""),
+        ("{{#a}}{{#e}}[{{.}}]{{/e}}{{#z}}[{{.}}]{{/z}}{{/a}}", "[][0]", ""),
+        // An item without the name falls back to the outer frame.
+        ("{{#l}}{{n}},{{/l}}", "1,outer,", ""),
+        // Later segments resolve inside the first one or not at all.
+        ("{{#a}}{{s.n}}{{/a}}", "", "s.n"),
+        ("{{a.n.x}}", "", "a.n.x"),
+        ("{{l.0}}{{l.length}}", "", "l.0"),
+        ("{{^a.x}}{{a.x}}{{/a.x}}", "", "a.x"),
+        ("{{#s}}{{n}}{{/s}}", "outer", ""),
+        // Names are exact: case, prefix and Unicode form all count.
+        ("{{N}}", "", "N"),
+        ("{{nn}}", "", "nn"),
+        ("{{#gone}}{{also}}{{/gone}}", "", "gone"),
+    ]
+    for (source, want, reported) in cases {
+        let lenient = template.render_text(
+            tmpl(source),
+            ctx,
+            template.partials(),
+            template.render_limits(),
+        )
+            ?=> |_| "\(source): lenient"
+        if lenient != want {
+            return Error("\(source): \(lenient)")
+        }
+        match template.render_text(
+            tmpl(source),
+            ctx,
+            template.partials(),
+            template.strict_limits(),
+        ) {
+            Ok(got) => if reported != "" || got != want {
+                return Error("\(source): strict gave \(got)")
+            },
+            Error(MissingKey(name: name, ..)) => if name != reported {
+                return Error("\(source): strict named \(name)")
+            },
+            Error(_) => return Error("\(source): strict"),
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn default_nesting_limits_are_exact_for_sections_and_partial_cycles() -> Result[(), String] {
+    let nest = fn(n: u64) -> String {
+        let mut s = string.new()
+        string.push_repeat(mut s, "{{#a}}", n)
+        string.push(mut s, "x")
+        string.push_repeat(mut s, "{{/a}}", n)
+        s
+    }
+    let got = html(nest(64), "{\"a\":{}}") ?=> |_| "64 sections render"
+    if got != "x" {
+        return Error(got)
+    }
+    let e = compile_error(nest(65), template.compile_limits())
+    match e.kind {
+        TooDeep => if e.line != 1 || e.col != 385 {
+            return Error("TooDeep at \(e.line):\(e.col)")
+        },
+        _ => return Error("65 sections"),
+    }
+    // A cycle through three partials, with sections adding depth on the way.
+    let mut parts = template.partials()
+    template.add_partial(mut parts, "a", tmpl("{{>b}}"))
+    template.add_partial(mut parts, "b", tmpl("{{#m}}{{#m}}{{>c}}{{/m}}{{/m}}"))
+    template.add_partial(mut parts, "c", tmpl("{{^gone}}{{>a}}{{/gone}}"))
+    let ctx = data("{\"m\":{}}")
+    match template.render_html(tmpl("{{>a}}"), ctx, parts, template.render_limits()) {
+        Error(PartialDepthLimit(16)) => {},
+        _ => return Error("the partial limit stops the cycle"),
+    }
+    let mut limits = template.render_limits()
+    limits.max_partial_depth = 1000
+    match template.render_html(tmpl("{{>a}}"), ctx, parts, limits) {
+        Error(DepthLimit(64)) => Ok(()),
+        _ => Error("the depth limit stops the cycle"),
+    }
+}
+
+@test
+pub fn render_errors_carry_the_site_inside_the_partial_that_failed() -> Result[(), String] {
+    let mut parts = template.partials()
+    template.add_partial(mut parts, "row", tmpl("{{! two\nlines }}\r\n é{{=| |=}}|l|"))
+    let source = "\n\n  {{>row}}\n"
+    match template.render_html(tmpl(source), data("{\"l\":[]}"), parts, template.render_limits()) {
+        Error(NotScalar(name: n, line: l, col: c)) => if n != "l" || l != 3 || c != 12 {
+            return Error("list: \(n) at \(l):\(c)")
+        },
+        _ => return Error("a list has no text"),
+    }
+    match template.render_html(tmpl(source), data("{}"), parts, template.strict_limits()) {
+        Error(MissingKey(name: n, line: l, col: c)) => if n != "l" || l != 3 || c != 12 {
+            return Error("missing: \(n) at \(l):\(c)")
+        },
+        _ => return Error("strict"),
+    }
+    Ok(())
+}
+
+@test
+pub fn large_lists_and_templates_finish_in_linear_work() -> Result[(), String] {
+    // Ten passes over 200 000 rows. Walking the list or copying the output once
+    // per row would take 4 * 10^11 steps, far past the test deadline.
+    let rows: u64 = 200000
+    let mut items: List[value.Value] = list.new()
+    let mut pass = string.new()
+    for i in 0u64 .. rows {
+        list.push(
+            mut items,
+            value
+                .map_of([value.entry("id", value.text("\(i)")), value.entry("t", value.text("<"))]),
+        )
+        string.push(mut pass, "<li>\(i) &lt; end</li>\n")
+    }
+    let ctx = value
+        .map_of([
+        value.entry("rows", value.list(take items)),
+        value.entry("last", value.text("end")),
+    ])
+    let mut limits = template.render_limits()
+    limits.max_output_bytes = 67108864
+    limits.max_steps = 100000000
+    let mut source = string.new()
+    string.push_repeat(mut source, "{{#rows}}\n<li>{{id}} {{t}} {{last}}</li>\n{{/rows}}\n", 10)
+    let got = template.render_html(tmpl(source), ctx, template.partials(), limits) ?=> |_| "rows"
+    let mut want = string.new()
+    string.push_repeat(mut want, pass, 10)
+    if got != want {
+        return Error("rows differ")
+    }
+    // The same for the compiler: the most tags the default limit accepts.
+    source = string.new()
+    string.push_repeat(mut source, "{{!c}}{{a}}", 32768)
+    let long = html(source, "{\"a\":7}") ?=> |_| "long template"
+    let mut sevens = string.new()
+    string.push_repeat(mut sevens, "7", 32768)
+    if long != sevens {
+        return Error("long template differs")
+    }
+    string.push(mut source, "{{a}}")
+    match compile_error(source, template.compile_limits()) {
+        e => match e.kind {
+            TooManyTags => if e.col != 360449 {
+                return Error("TooManyTags at \(e.col)")
+            } else {
+                Ok(())
+            },
+            _ => Error("one tag over the limit"),
+        },
+    }
+}

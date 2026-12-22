@@ -14,7 +14,8 @@ pub type CompileLimits {
     max_source_bytes: u64,
     /// Most tags (of any kind) in one source.
     max_tags: u64,
-    /// Deepest section nesting.
+    /// Deepest section nesting. Parsing, rendering and dropping a template
+    /// recurse, so a limit in the tens of thousands can exhaust the stack.
     max_depth: u64,
 }
 
