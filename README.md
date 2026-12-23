@@ -1,6 +1,6 @@
 # Hirsel template
 
-`hirsel.ai/template@1.0.0` compiles and renders [Mustache](https://mustache.github.io/)
+`hirsel.ai/template@1.0.1` compiles and renders [Mustache](https://mustache.github.io/)
 templates. It renders HTML with auto-escaping or plain text, and it passes
 every case of the core `mustache/spec` suites. It depends only on toolchain
 `std@1` and has no authority: no files, network, clock or environment.

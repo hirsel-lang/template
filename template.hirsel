@@ -5,9 +5,6 @@
 //! and render is capped: source size, tag count and section nesting at compile
 //! time; output bytes, nesting, partial depth and work steps at render time.
 
-// ---------------------------------------------------------------------------
-// Compile limits and errors
-
 /// Caps applied by `compile`.
 pub type CompileLimits {
     /// Largest accepted source, in bytes.
@@ -54,9 +51,6 @@ pub type CompileError {
     col: u64,
 }
 
-// ---------------------------------------------------------------------------
-// The compiled tree
-
 // A tag that starts at source byte `at` and is named by bytes `from .. to`. The first
 // dotted segment of the name is `first` bytes long, or none for the name `.`.
 type Tag {
@@ -100,9 +94,6 @@ fn site(source: String, at: u64) -> (u64, u64) {
     }
     (line, col)
 }
-
-// ---------------------------------------------------------------------------
-// Parsing
 
 fn fail_at[T](take kind: CompileErrorKind, source: String, at: u64) -> Result[T, CompileError] {
     let (line, col) = site(source, at)
@@ -387,9 +378,6 @@ pub fn compile(source: String, limits: CompileLimits) -> Result[Template, Compil
     Ok(Template(source: string.from(source), nodes: take nodes))
 }
 
-// ---------------------------------------------------------------------------
-// Partials
-
 /// Named templates that `{{> name}}` tags render. Partials are compiled
 /// separately, so they never inherit the caller's delimiters.
 pub opaque type Partials {
@@ -417,9 +405,6 @@ pub fn compile_partial(
     add_partial(mut p, name, take t)
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Rendering
 
 /// Caps and options applied by `render_html` and `render_text`.
 pub type RenderLimits {
