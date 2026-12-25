@@ -291,7 +291,7 @@ fn unescape(s: String) -> String {
                 if !string.starts_with(name, "#x") {
                     fail("reference \(name)")
                 }
-                hex(raw[i + 3]) * 16 + hex(raw[i + 4])
+                std.hex.digit(raw[i + 3]) * 16 + std.hex.digit(raw[i + 4])
             },
         }
         list.push(mut out, c)
@@ -300,14 +300,6 @@ fn unescape(s: String) -> String {
     match string.from_utf8(take out) {
         Ok(take s) => take s,
         Error(_) => fail("utf-8"),
-    }
-}
-
-fn hex(c: u8) -> u8 {
-    if c >= b'A' {
-        c - b'A' + 10
-    } else {
-        c - b'0'
     }
 }
 

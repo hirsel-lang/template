@@ -32,11 +32,6 @@ pub fn html(s: String) -> String {
     out
 }
 
-fn push_hex(mut out: String, d: u8) {
-    let i: u64 = int.widen(d)
-    string.push(mut out, string.slice("0123456789ABCDEF", i, i + 1))
-}
-
 fn attr_safe(c: u8) -> bool {
     (c >= b'a' && c <= b'z')
         || (c >= b'A' && c <= b'Z')
@@ -59,8 +54,7 @@ pub fn push_html_attr(mut out: String, s: String) {
         if c < 128 && !attr_safe(c) {
             string.push(mut out, string.slice(s, from, i))
             string.push(mut out, "&#x")
-            push_hex(mut out, c / 16)
-            push_hex(mut out, c % 16)
+            std.hex.encode_upper_to(mut out, [c])
             string.push(mut out, ";")
             from = i + 1
         }
