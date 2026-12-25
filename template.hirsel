@@ -460,6 +460,51 @@ pub type RenderError =
     /// The render took more than `max_steps` steps.
     | StepLimit(u64)
 
+type Frame {
+    inline: Inline[u64, 16],
+    len: u64,
+    spill: List[u64],
+}
+
+fn frame_empty() -> Frame {
+    Frame(inline: [0; 16], len: 0, spill: list.new())
+}
+
+fn frame_get(f: Frame, idx: u64) -> u64 {
+    if idx < 16 {
+        f.inline[idx]
+    } else {
+        f.spill[idx - 16]
+    }
+}
+
+fn frame_push(mut f: Frame, idx: u64) {
+    if f.len < 16 {
+        f.inline[f.len] = idx
+    } else {
+        list.push(mut f.spill, idx)
+    }
+    f.len += 1
+}
+
+fn frame_set_last(mut f: Frame, idx: u64) {
+    let last = f.len - 1
+    if last < 16 {
+        f.inline[last] = idx
+    } else {
+        f.spill[last - 16] = idx
+    }
+}
+
+fn frame_clone(f: Frame) -> Frame {
+    let mut spill: List[u64] = list.new()
+    if f.len > 16 {
+        list.reserve(mut spill, f.len - 16)
+        list.append(mut spill, f.spill)
+    }
+    Frame(inline: f.inline, len: f.len, spill: take spill)
+}
+
 type State {
     out: String,
     html: bool,
@@ -468,7 +513,7 @@ type State {
     depth: u64,
     partial_depth: u64,
     /// Context frames, innermost last, each a path of indices from the root.
-    stack: List[List[u64]],
+    stack: List[Frame],
     /// Indentation of the innermost standalone partial.
     indent: String,
     /// Whether the next output of the innermost partial starts a line.
@@ -531,120 +576,170 @@ fn emit_lit(mut st: State, s: String) -> Result[(), RenderError] {
     Ok(())
 }
 
-fn html_len(s: String) -> u64 {
-    let mut n: u64 = 0
-    for c in string.as_bytes(s) {
-        n += match c {
-            b'&' => 5,
-            b'<' => 4,
-            b'>' => 4,
-            b'"' => 6,
-            b'\'' => 5,
-            _ => 1,
+fn emit_text(mut st: State, s: String) -> Result[(), RenderError] {
+    if !st.html {
+        return emit(mut st, s)
+    }
+    let avail = st.limits.max_output_bytes - string.byte_len(st.out)
+    let n = string.byte_len(s)
+    if n > avail {
+        return Error(OutputLimit(st.limits.max_output_bytes))
+    }
+    if n <= avail / 6 {
+        escape.push_html(mut st.out, s)
+        return Ok(())
+    }
+    if !escape.push_html_bounded(mut st.out, s, st.limits.max_output_bytes) {
+        return Error(OutputLimit(st.limits.max_output_bytes))
+    }
+    Ok(())
+}
+
+fn emit_int(mut st: State, n: i64) -> Result[(), RenderError] {
+    let mut digits: Inline[u8, 24] = [0; 24]
+    let mut mag = int.unsigned_abs(n)
+    let mut at: u64 = 24
+    loop {
+        at -= 1
+        digits[at] = b'0' + int.truncate(mag % 10)
+        mag /= 10
+        if mag == 0 {
+            break
         }
     }
-    n
-}
-
-fn emit_text(mut st: State, s: String) -> Result[(), RenderError] {
-    if st.html {
-        room(st, html_len(s))?
-        escape.push_html(mut st.out, s)
-        Ok(())
-    } else {
-        emit(mut st, s)
+    if n < 0 {
+        at -= 1
+        digits[at] = b'-'
     }
-}
-
-fn scalar_text(v: value.Value) -> Option[String] {
-    match v {
-        Null => Some(string.new()),
-        Bool(b) => Some(
-            if b {
-                string.from("true")
-            } else {
-                string.from("false")
-            },
-        ),
-        Int(n) => Some("\(n)"),
-        Float(x) => {
-            if !float.is_finite(x) {
-                return None
-            }
-            let mut s = string.new()
-            float.push_json_f64(mut s, x)
-            Some(take s)
-        },
-        Text(_) => None,
-        List(_) => None,
-        Map(_) => None,
+    let len = 24 - at
+    room(st, len)?
+    string.reserve(mut st.out, len)
+    for i in at .. 24 {
+        string.push_char(mut st.out, option.unwrap(char.from_u32(int.widen(digits[i]))))
     }
+    Ok(())
 }
 
-/// The value at `path` below `v`.
-fn at(v: value.Value, path: List[u64], from: u64) -> View[value.Value] in v {
-    if from >= list.len(path) {
+/// The value at `frame` below `v`.
+fn at_frame(v: value.Value, frame: Frame, from: u64) -> View[value.Value] in v {
+    if from >= frame.len {
         return view v
     }
+    let idx = frame_get(frame, from)
     match v {
-        List(items) => at(items[path[from]], path, from + 1),
-        Map(entries) => at(entries[path[from]].1, path, from + 1),
+        List(items) => at_frame(items[idx], frame, from + 1),
+        Map(entries) => at_frame(entries[idx].1, frame, from + 1),
         _ => view v,
     }
 }
 
-fn key_index(v: value.Value, key: String) -> Option[u64] {
+fn walk_dotted(
+    v: value.Value,
+    source: String,
+    from: u64,
+    to: u64,
+) -> Option[View[value.Value]] in v {
+    if from >= to {
+        return Some(view v)
+    }
+    let end = option.unwrap_or(list.find_byte(string.as_bytes(source), from, to, b'.'), to)
+    let Some(next) = value.get(v, string.slice(source, from, end)) else {
+        return None
+    }
+    if end >= to {
+        return Some(view next)
+    }
+    walk_dotted(next, source, end + 1, to)
+}
+
+fn lookup_value(
+    root: value.Value,
+    stack: List[Frame],
+    source: String,
+    tag: Tag,
+) -> Option[View[value.Value]] in root {
+    let mut fi = list.len(stack)
+    if tag.first == 0 {
+        if fi > 0 {
+            return Some(at_frame(root, stack[fi - 1], 0))
+        }
+        return Some(view root)
+    }
+    let first_end = tag.from + tag.first
+    let first_key = string.slice(source, tag.from, first_end)
+    while fi > 0 {
+        fi -= 1
+        let base = at_frame(root, stack[fi], 0)
+        if let Some(first_val) = value.get(base, first_key) {
+            if first_end >= tag.to {
+                return Some(view first_val)
+            }
+            return walk_dotted(first_val, source, first_end + 1, tag.to)
+        }
+    }
+    None
+}
+
+fn walk_dotted_frame(v: value.Value, mut p: Frame, source: String, from: u64, to: u64) -> bool {
+    if from >= to {
+        return true
+    }
+    let end = option.unwrap_or(list.find_byte(string.as_bytes(source), from, to, b'.'), to)
     match v {
         Map(entries) => {
+            let key = string.slice(source, from, end)
             for i in 0u64 .. list.len(entries) {
                 if entries[i].0 == key {
-                    return Some(i)
+                    frame_push(mut p, i)
+                    if end >= to {
+                        return true
+                    }
+                    return walk_dotted_frame(entries[i].1, mut p, source, end + 1, to)
                 }
             }
-            None
+            false
         },
-        _ => None,
+        _ => false,
     }
 }
 
 /// The path of `tag` in the context stack: the innermost frame holding the
 /// first segment, then each later segment inside it.
-fn lookup(
-    root: value.Value,
-    stack: List[List[u64]],
-    source: String,
-    tag: Tag,
-) -> Option[List[u64]] {
+fn lookup_frame(root: value.Value, stack: List[Frame], source: String, tag: Tag) -> Option[Frame] {
     let mut fi = list.len(stack)
     if tag.first == 0 {
-        let mut top: List[u64] = list.new()
         if fi > 0 {
-            list.append(mut top, stack[fi - 1])
+            return Some(frame_clone(stack[fi - 1]))
         }
-        return Some(take top)
+        return Some(frame_empty())
     }
+    let first_end = tag.from + tag.first
+    let first_key = string.slice(source, tag.from, first_end)
     while fi > 0 {
         fi -= 1
         let frame = view stack[fi]
-        if let Some(
-            first,
-        ) = key_index(at(root, frame, 0), string.slice(source, tag.from, tag.from + tag.first)) {
-            let mut p: List[u64] = list.with_capacity(list.len(frame) + 1)
-            list.append(mut p, frame)
-            list.push(mut p, first)
-            let mut end = tag.from + tag.first
-            while end < tag.to {
-                let from = end + 1
-                end = option.unwrap_or(
-                    list.find_byte(string.as_bytes(source), from, tag.to, b'.'),
-                    tag.to,
-                )
-                match key_index(at(root, p, 0), string.slice(source, from, end)) {
-                    Some(i) => list.push(mut p, i),
-                    None => return None,
+        let base = at_frame(root, frame, 0)
+        match base {
+            Map(entries) => {
+                for i in 0u64 .. list.len(entries) {
+                    if entries[i].0 == first_key {
+                        let mut p = frame_clone(frame)
+                        frame_push(mut p, i)
+                        if first_end >= tag.to
+                            || walk_dotted_frame(
+                                entries[i].1,
+                                mut p,
+                                source,
+                                first_end + 1,
+                                tag.to,
+                            ) {
+                            return Some(take p)
+                        }
+                        return None
+                    }
                 }
-            }
-            return Some(take p)
+            },
+            _ => {},
         }
     }
     None
@@ -683,22 +778,47 @@ fn render_var(
     escape: bool,
 ) -> Result[(), RenderError] {
     flush_indent(mut st)?
-    let Some(p) = lookup(root, st.stack, source, tag) else {
+    let Some(v) = lookup_value(root, st.stack, source, tag) else {
         return missing(st, source, tag)
     }
-    let v = at(root, p, 0)
     match v {
         Text(s) => if escape {
             emit_text(mut st, s)
         } else {
             emit(mut st, s)
         },
-        _ => match scalar_text(v) {
-            Some(s) => emit(mut st, s),
-            None => {
-                let (line, col) = site(source, tag.at)
-                Error(NotScalar(name: string.from(name_of(source, tag)), line: line, col: col))
+        Null => Ok(()),
+        Bool(b) => emit(
+            mut st,
+            if b {
+                "true"
+            } else {
+                "false"
             },
+        ),
+        Int(n) => emit_int(mut st, n),
+        Float(x) => {
+            if !float.is_finite(x) {
+                let (line, col) = site(source, tag.at)
+                return Error(NotScalar(
+                    name: string.from(name_of(source, tag)),
+                    line: line,
+                    col: col,
+                ))
+            }
+            let avail = st.limits.max_output_bytes - string.byte_len(st.out)
+            if avail >= 32 {
+                float.push_json_f64(mut st.out, x)
+                Ok(())
+            } else {
+                let mut tmp = string.new()
+                float.push_json_f64(mut tmp, x)
+                emit(mut st, tmp)
+            }
+        },
+        _ => {
+            let (line, col) = site(source, tag.at)
+            Error(NotScalar(name: string.from(name_of(source, tag)), line: line, col: col))
         },
     }
 }
@@ -713,44 +833,45 @@ fn render_section(
     from: u64,
     to: u64,
 ) -> Result[(), RenderError] {
-    let Some(p) = lookup(root, st.stack, t.source, tag) else {
-        missing(st, t.source, tag)?
-        if inverted {
-            enter(mut st)?
-            render_nodes(mut st, root, partials, t, from, to)?
-            st.depth -= 1
-        }
-        return Ok(())
-    }
-    let v = at(root, p, 0)
     if inverted {
-        if !truthy(v) {
+        let should_render = match lookup_value(root, st.stack, t.source, tag) {
+            Some(v) => !truthy(v),
+            None => {
+                missing(st, t.source, tag)?
+                true
+            },
+        }
+        if should_render {
             enter(mut st)?
             render_nodes(mut st, root, partials, t, from, to)?
             st.depth -= 1
         }
         return Ok(())
     }
+    let Some(mut p) = lookup_frame(root, st.stack, t.source, tag) else {
+        missing(st, t.source, tag)?
+        return Ok(())
+    }
+    let v = at_frame(root, p, 0)
     if !truthy(v) {
         return Ok(())
     }
     enter(mut st)?
     match v {
         List(items) => {
-            for i in 0u64 .. list.len(items) {
+            let count = list.len(items)
+            frame_push(mut p, 0)
+            let slot = list.len(st.stack)
+            list.push(mut st.stack, take p)
+            for i in 0u64 .. count {
                 step(mut st)?
-                let mut frame: List[u64] = list.with_capacity(list.len(p) + 1)
-                list.append(mut frame, p)
-                list.push(mut frame, i)
-                list.push(mut st.stack, take frame)
+                frame_set_last(mut st.stack[slot], i)
                 render_nodes(mut st, root, partials, t, from, to)?
-                let _ = list.pop(mut st.stack)
             }
+            let _ = list.pop(mut st.stack)
         },
         _ => {
-            let mut frame: List[u64] = list.new()
-            list.append(mut frame, p)
-            list.push(mut st.stack, take frame)
+            list.push(mut st.stack, take p)
             render_nodes(mut st, root, partials, t, from, to)?
             let _ = list.pop(mut st.stack)
         },
@@ -836,8 +957,8 @@ fn render(
     limits: RenderLimits,
     html: bool,
 ) -> Result[String, RenderError] {
-    let mut stack: List[List[u64]] = list.new()
-    list.push(mut stack, list.new())
+    let mut stack: List[Frame] = list.new()
+    list.push(mut stack, frame_empty())
     let mut st = State(
         out: string.new(),
         html: html,

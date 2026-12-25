@@ -19,6 +19,7 @@ pkg_v1.Package(
             ("laws/spec_laws.hirsel", "spec_laws"),
             ("laws/engine_laws.hirsel", "engine_laws"),
             ("laws/value_laws.hirsel", "value_laws"),
+            ("laws/simd_frame_laws.hirsel", "simd_frame_laws"),
         ],
         root_limit: Some(268435456),
         grants: [],

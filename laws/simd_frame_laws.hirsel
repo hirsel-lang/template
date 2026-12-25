@@ -1,0 +1,433 @@
+fn ref_push_html(mut out: String, s: String) {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let mut from: u64 = 0
+    for i in 0u64 .. n {
+        let rep = match raw[i] {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => "",
+        }
+        if !string.is_empty(rep) {
+            string.push(mut out, string.slice(s, from, i))
+            string.push(mut out, rep)
+            from = i + 1
+        }
+    }
+    string.push(mut out, string.slice(s, from, n))
+}
+
+fn ref_attr_safe(c: u8) -> bool {
+    (c >= b'a' && c <= b'z')
+        || (c >= b'A' && c <= b'Z')
+        || (c >= b'0' && c <= b'9')
+        || c == b','
+        || c == b'.'
+        || c == b'-'
+        || c == b'_'
+}
+
+fn ref_push_html_attr(mut out: String, s: String) {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    let mut from: u64 = 0
+    for i in 0u64 .. n {
+        let c = raw[i]
+        if c < 128 && !ref_attr_safe(c) {
+            string.push(mut out, string.slice(s, from, i))
+            string.push(mut out, "&#x")
+            std.hex.encode_upper_to(mut out, [c])
+            string.push(mut out, ";")
+            from = i + 1
+        }
+    }
+    string.push(mut out, string.slice(s, from, n))
+}
+
+fn build_all_ascii_and_utf8() -> String {
+    let mut raw: Bytes = list.new()
+    for c in 0u8 .. 128 {
+        list.push(mut raw, c)
+    }
+    let ascii = match string.from_utf8(take raw) {
+        Ok(take s) => take s,
+        Error(_) => fail("ascii"),
+    }
+    let mut full = string.new()
+    string.push(mut full, ascii)
+    string.push(
+        mut full,
+        "\u{0080}\u{00ff}\u{0100}\u{07ff}\u{0800}\u{2028}\u{d7ff}\u{e000}\u{fffd}\u{10000}\u{1f600}\u{10ffff}",
+    )
+    full
+}
+
+fn build_mixed_ascii_master(len: u64) -> String {
+    let specials = string.as_bytes("&<>\"'")
+    let mut raw: Bytes = list.with_capacity(len)
+    let mut state: u64 = 0x9e3779b97f4a7c15
+    for i in 0u64 .. len {
+        state = int.wrapping_add(int.wrapping_mul(state, 6364136223846793005), 1442695040888963407)
+        let r = (state >> 32) % 13
+        let c: u8 = if r < 5 {
+            specials[r]
+        } else {
+            int.truncate((i * 37 + (state >> 48)) % 128)
+        }
+        list.push(mut raw, c)
+    }
+    match string.from_utf8(take raw) {
+        Ok(take s) => take s,
+        Error(_) => fail("ascii master"),
+    }
+}
+
+fn tmpl(source: String) -> template.Template {
+    match template.compile(source, template.compile_limits()) {
+        Ok(take t) => take t,
+        Error(e) => fail("compile failed at \(e.line):\(e.col)"),
+    }
+}
+
+@test
+pub fn simd_push_html_matches_scalar_reference_across_all_lengths_alignments_and_utf8() -> Result[
+    (),
+    String,
+] {
+    let master = build_mixed_ascii_master(200)
+    for align in 0u64 .. 32 {
+        for len in 0u64 .. 132 {
+            let s = string.slice(master, align, align + len)
+            let mut got = string.from("P:")
+            let mut want = string.from("P:")
+            escape.push_html(mut got, s)
+            ref_push_html(mut want, s)
+            if got != want {
+                return Error("push_html mismatch at align=\(align) len=\(len)")
+            }
+            if escape.html(s) != string.slice(want, 2, string.byte_len(want)) {
+                return Error("html mismatch at align=\(align) len=\(len)")
+            }
+        }
+    }
+
+    let mut clean = string.new()
+    string.push_repeat(mut clean, "a", 131)
+    let marks: Inline[String, 5] = ["&", "<", ">", "\"", "'"]
+    for pos in 0u64 .. 131 {
+        let mut s = string.new()
+        string.push(mut s, string.slice(clean, 0, pos))
+        string.push(mut s, marks[pos % 5])
+        string.push(mut s, string.slice(clean, pos + 1, 131))
+        let mut got = string.new()
+        let mut want = string.new()
+        escape.push_html(mut got, s)
+        ref_push_html(mut want, s)
+        if got != want {
+            return Error("single-mark mismatch at pos=\(pos)")
+        }
+    }
+
+    let full = build_all_ascii_and_utf8()
+    for align in 0u64 .. 32 {
+        let mut padded = string.new()
+        string.push_repeat(mut padded, "z", align)
+        string.push(mut padded, full)
+        let s = string.slice(padded, align, string.byte_len(padded))
+        let mut got = string.new()
+        let mut want = string.new()
+        escape.push_html(mut got, s)
+        ref_push_html(mut want, s)
+        if got != want {
+            return Error("utf8 push_html mismatch at align=\(align)")
+        }
+    }
+
+    for len in 0u64 .. 132 {
+        let s = string.slice(clean, 0, len)
+        if escape.html(s) != s {
+            return Error("clean mismatch at len=\(len)")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn simd_push_html_attr_matches_scalar_reference_across_all_lengths_alignments_and_utf8() -> Result[
+    (),
+    String,
+] {
+    let master = build_mixed_ascii_master(200)
+    for align in 0u64 .. 32 {
+        for len in 0u64 .. 132 {
+            let s = string.slice(master, align, align + len)
+            let mut got = string.from("A:")
+            let mut want = string.from("A:")
+            escape.push_html_attr(mut got, s)
+            ref_push_html_attr(mut want, s)
+            if got != want {
+                return Error("push_html_attr mismatch at align=\(align) len=\(len)")
+            }
+            if escape.html_attr(s) != string.slice(want, 2, string.byte_len(want)) {
+                return Error("html_attr mismatch at align=\(align) len=\(len)")
+            }
+        }
+    }
+
+    let full = build_all_ascii_and_utf8()
+    for align in 0u64 .. 32 {
+        let mut padded = string.new()
+        string.push_repeat(mut padded, "A", align)
+        string.push(mut padded, full)
+        let s = string.slice(padded, align, string.byte_len(padded))
+        let mut got = string.new()
+        let mut want = string.new()
+        escape.push_html_attr(mut got, s)
+        ref_push_html_attr(mut want, s)
+        if got != want {
+            return Error("utf8 push_html_attr mismatch at align=\(align)")
+        }
+    }
+
+    let mut safe = string.new()
+    string.push_repeat(mut safe, "azAZ09,.-_", 14)
+    for len in 0u64 .. 132 {
+        let s = string.slice(safe, 0, len)
+        if escape.html_attr(s) != s {
+            return Error("safe attr mismatch at len=\(len)")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn output_limit_boundary_is_exact_and_leaves_output_unchanged_on_overflow() -> Result[
+    (),
+    String,
+] {
+    let master = build_mixed_ascii_master(160)
+    let t = tmpl("PRE:{{x}}")
+    let none = template.partials()
+    for len in 0u64 .. 132 {
+        let s = string.slice(master, 0, len)
+        let mut want_esc = string.new()
+        ref_push_html(mut want_esc, s)
+        let want_full = "PRE:\(want_esc)"
+        let exact = string.byte_len(want_full)
+
+        let mut buf_ok = string.from("PRE:")
+        if !escape.push_html_bounded(mut buf_ok, s, exact) || buf_ok != want_full {
+            return Error("push_html_bounded exact failed at len=\(len)")
+        }
+        if exact > 4 {
+            let mut buf_err = string.from("PRE:")
+            if escape.push_html_bounded(mut buf_err, s, exact - 1) {
+                return Error("push_html_bounded must reject exact-1 at len=\(len)")
+            }
+            if buf_err != "PRE:" {
+                return Error("push_html_bounded mutated output on rejection at len=\(len)")
+            }
+        }
+
+        let ctx = value.map_of([value.entry("x", value.text(s))])
+        let mut limits = template.render_limits()
+        limits.max_output_bytes = exact
+        let got = template.render_html(t, ctx, none, limits)
+            ?=> |_| "render exact failed at len=\(len)"
+        if got != want_full {
+            return Error("render exact output mismatch at len=\(len)")
+        }
+        if exact > 0 {
+            limits.max_output_bytes = exact - 1
+            match template.render_html(t, ctx, none, limits) {
+                Error(OutputLimit(cap)) => if cap != exact - 1 {
+                    return Error("wrong OutputLimit cap at len=\(len)")
+                },
+                _ => return Error("render must reject exact-1 at len=\(len)"),
+            }
+        }
+    }
+
+    let int_cases: Inline[
+        (i64, String),
+        5,
+    ] = [
+        (0, "0"),
+        (-1, "-1"),
+        (42, "42"),
+        (9223372036854775807, "9223372036854775807"),
+        (-9223372036854775808, "-9223372036854775808"),
+    ]
+    let tv = tmpl("{{v}}")
+    for (n, expected) in int_cases {
+        let ctx = value.map_of([value.entry("v", value.int(n))])
+        let exact = string.byte_len(expected)
+        let mut limits = template.render_limits()
+        limits.max_output_bytes = exact
+        let got = template.render_html(tv, ctx, none, limits) ?=> |_| "int exact failed"
+        if got != expected {
+            return Error("int \(n) rendered as \(got)")
+        }
+        limits.max_output_bytes = exact - 1
+        match template.render_html(tv, ctx, none, limits) {
+            Error(OutputLimit(cap)) => if cap != exact - 1 {
+                return Error("wrong int OutputLimit cap")
+            },
+            _ => return Error("int \(n) must reject exact-1"),
+        }
+    }
+    Ok(())
+}
+
+fn build_deep_tree(depth: u64, max_depth: u64) -> value.Value {
+    let mut entries: List[(String, value.Value)] = list.new()
+    list.push(mut entries, value.entry("level", value.int(int.narrow(depth))))
+    if depth == 0 || depth == 8 || depth == 15 || depth == 16 || depth == 17 || depth == 20 {
+        list.push(mut entries, value.entry("shadow", value.text("s\(depth)")))
+    }
+    if depth == 0 {
+        list.push(mut entries, value.entry("outer_only", value.text("root-ok")))
+        list.push(mut entries, value.entry("masked", value.text("visible")))
+    }
+    if depth == 18 {
+        list.push(mut entries, value.entry("masked", value.null()))
+    }
+    list.push(
+        mut entries,
+        value.entry(
+            "meta",
+            value
+                .map_of([
+                value.entry("tag", value.map_of([value.entry("code", value.text("m\(depth)<&>"))])),
+            ]),
+        ),
+    )
+    if depth < max_depth {
+        let child = build_deep_tree(depth + 1, max_depth)
+        let key = "n\(depth)"
+        if depth == 14 || depth == 15 || depth == 16 || depth == 17 || depth == 20 {
+            let mut items: List[value.Value] = list.new()
+            list.push(mut items, take child)
+            let mut second_entries: List[(String, value.Value)] = list.new()
+            list.push(mut second_entries, value.entry("level", value.int(int.narrow(depth + 1))))
+            list.push(mut second_entries, value.entry("shadow", value.text("alt\(depth)")))
+            list.push(
+                mut second_entries,
+                value.entry(
+                    "meta",
+                    value
+                        .map_of([
+                        value.entry("tag", value.map_of([value.entry("code", value.text("alt"))])),
+                    ]),
+                ),
+            )
+            list.push(mut items, value.map_of(take second_entries))
+            list.push(mut entries, value.entry(key, value.list(take items)))
+        } else {
+            list.push(mut entries, value.entry(key, take child))
+        }
+    } else {
+        list.push(
+            mut entries,
+            value.entry(
+                "items",
+                value.list([value.text("a&b"), value.text("<c>"), value.text("d")]),
+            ),
+        )
+        list.push(mut entries, value.entry("off", value.bool(false)))
+    }
+    value.map_of(take entries)
+}
+
+fn expected_shadow(d: u64) -> String {
+    if d >= 20 {
+        "s20"
+    } else if d >= 17 {
+        "s17"
+    } else if d >= 16 {
+        "s16"
+    } else if d >= 15 {
+        "s15"
+    } else if d >= 8 {
+        "s8"
+    } else {
+        "s0"
+    }
+}
+
+@test
+pub fn deep_section_paths_cross_inline_spill_boundary_with_dotted_and_shadowed_lookups() -> Result[
+    (),
+    String,
+] {
+    let none = template.partials()
+    let limits = template.render_limits()
+
+    for d in 0u64 .. 25 {
+        let tree = build_deep_tree(0, d)
+        let mut src = string.new()
+        for i in 0u64 .. d {
+            string.push(mut src, "{{#n\(i)}}")
+        }
+        string.push(
+            mut src,
+            "{{level}}|{{shadow}}|{{outer_only}}|{{masked}}|{{meta.tag.code}}|{{^off}}inv{{/off}}|{{#items}}[{{.}}]{{/items}}",
+        )
+        let mut j = d
+        while j > 0 {
+            j -= 1
+            string.push(mut src, "{{/n\(j)}}")
+        }
+        let got = template.render_html(tmpl(src), tree, none, limits)
+            ?=> |_| "deep render failed at d=\(d)"
+
+        let masked_want = if d >= 18 {
+            ""
+        } else {
+            "visible"
+        }
+        let alt_masked = if d > 18 {
+            ""
+        } else {
+            "visible"
+        }
+        let leaf_want = "\(d)|\(expected_shadow(d))|root-ok|\(masked_want)|m\(d)&lt;&amp;&gt;|inv|[a&amp;b][&lt;c&gt;][d]"
+        let want = if d == 15 || d == 16 || d == 17 || d == 18 || d == 21 {
+            "\(leaf_want)\(d)|alt\(d - 1)|root-ok|\(alt_masked)|alt|inv|"
+        } else {
+            leaf_want
+        }
+        if got != want {
+            return Error("deep section mismatch at d=\(d): got=\(got) want=\(want)")
+        }
+    }
+
+    let mut deep_map = value
+        .map_of([
+        value.entry("leaf", value.text("val<24>")),
+        value.entry("tag", value.text("inner")),
+    ])
+    for i in 0u64 .. 24 {
+        let k = "k\(23 - i)"
+        deep_map = value
+            .map_of([value.entry(k, take deep_map), value.entry("outer", value.text("o\(23 - i)"))])
+    }
+    let mut dotted = string.new()
+    for i in 0u64 .. 24 {
+        if i > 0 {
+            string.push(mut dotted, ".")
+        }
+        string.push(mut dotted, "k\(i)")
+    }
+    let var_src = "{{\(dotted).leaf}}|{{#\(dotted)}}{{leaf}}:{{tag}}:{{outer}}{{/\(dotted)}}"
+    let got_dotted = template.render_html(tmpl(var_src), deep_map, none, limits)
+        ?=> |_| "deep dotted render failed"
+    let want_dotted = "val&lt;24&gt;|val&lt;24&gt;:inner:o0"
+    if got_dotted != want_dotted {
+        return Error("deep dotted mismatch: got=\(got_dotted) want=\(want_dotted)")
+    }
+    Ok(())
+}
