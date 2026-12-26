@@ -133,16 +133,9 @@ fn from_tree(take node: std.json.TreeValue[Value]) -> Value {
         Str(take s) => Text(take s),
         Arr(take items) => List(take items),
         Obj(take members) => {
-            let mut members = take members
-            let mut keys: List[String] = list.new()
-            for (k, _) in members {
-                list.push(mut keys, string.from(k))
-            }
-            let mut entries: List[(String, Value)] = list.with_capacity(list.len(keys))
-            for k in keys {
-                if let Some(v) = map.remove(mut members, k) {
-                    list.push(mut entries, (string.from(k), take v))
-                }
+            let mut entries: List[(String, Value)] = list.with_capacity(map.len(members))
+            for take (take k, take v) in take members {
+                list.push(mut entries, (take k, take v))
             }
             Map(take entries)
         },

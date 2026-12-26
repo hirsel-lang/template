@@ -546,8 +546,7 @@ fn flush_indent(mut st: State) -> Result[(), RenderError] {
         st.pending = false
         if !string.is_empty(st.indent) {
             room(st, string.byte_len(st.indent))?
-            let indent = string.from(st.indent)
-            string.push(mut st.out, indent)
+            string.push(mut st.out, st.indent)
         }
     }
     Ok(())
@@ -596,27 +595,24 @@ fn emit_text(mut st: State, s: String) -> Result[(), RenderError] {
 }
 
 fn emit_int(mut st: State, n: i64) -> Result[(), RenderError] {
-    let mut digits: Inline[u8, 24] = [0; 24]
-    let mut mag = int.unsigned_abs(n)
-    let mut at: u64 = 24
-    loop {
-        at -= 1
-        digits[at] = b'0' + int.truncate(mag % 10)
-        mag /= 10
-        if mag == 0 {
-            break
+    let magnitude = int.unsigned_abs(n)
+    if st.limits.max_output_bytes - string.byte_len(st.out) < 20 {
+        let mut len = if n < 0 {
+            2u64
+        } else {
+            1u64
         }
+        let mut rest = magnitude
+        while rest >= 10 {
+            rest /= 10
+            len += 1
+        }
+        room(st, len)?
     }
     if n < 0 {
-        at -= 1
-        digits[at] = b'-'
+        string.push_char(mut st.out, '-')
     }
-    let len = 24 - at
-    room(st, len)?
-    string.reserve(mut st.out, len)
-    for i in at .. 24 {
-        string.push_char(mut st.out, option.unwrap(char.from_u32(int.widen(digits[i]))))
-    }
+    string.push_uint(mut st.out, magnitude, 10, 0, '0')
     Ok(())
 }
 
