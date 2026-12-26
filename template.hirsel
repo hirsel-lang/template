@@ -560,7 +560,7 @@ fn emit_lit(mut st: State, s: String) -> Result[(), RenderError] {
     let mut from: u64 = 0
     while from < n {
         flush_indent(mut st)?
-        match string.find(s, from, "\n") {
+        match list.find_byte(string.as_bytes(s), from, n, b'\n') {
             Some(i) => {
                 emit(mut st, string.slice(s, from, i + 1))?
                 st.pending = true

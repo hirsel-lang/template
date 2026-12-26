@@ -210,6 +210,43 @@ pub fn nested_standalone_partials_accumulate_indentation() -> Result[(), String]
 }
 
 @test
+pub fn indented_literal_limits_include_blank_lines_and_stop_at_the_last_byte() -> Result[
+    (),
+    String,
+] {
+    let t = tmpl("  {{>p}}\n")
+    let ctx = data("{\"x\":\"&\"}")
+    for (
+        source,
+        expected,
+    ) in [
+        ("", ""),
+        ("é", "  é"),
+        ("\n\n", "  \n  \n"),
+        ("a\r\n\n尾", "  a\r\n  \n  尾"),
+        ("{{x}}b\nc\n{{x}}", "  &amp;b\n  c\n  &amp;"),
+    ] {
+        let mut parts = template.partials()
+        template.add_partial(mut parts, "p", tmpl(source))
+        let n = string.byte_len(expected)
+        let mut limits = template.render_limits()
+        for cap in 0u64 .. n {
+            limits.max_output_bytes = cap
+            match template.render_html(t, ctx, parts, limits) {
+                Error(OutputLimit(limit)) if limit == cap => {},
+                _ => return Error("expected output limit \(cap) for \(source)"),
+            }
+        }
+        limits.max_output_bytes = n
+        let got = template.render_html(t, ctx, parts, limits) ?=> |_| "exact fit"
+        if got != expected {
+            return Error(std.json.quote(got))
+        }
+    }
+    Ok(())
+}
+
+@test
 pub fn compile_errors_name_the_offending_tag_site() -> Result[(), String] {
     let limits = template.compile_limits()
     let cases: Inline[
