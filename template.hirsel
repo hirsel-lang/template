@@ -315,7 +315,7 @@ pub fn compile(source: String, limits: CompileLimits) -> Result[Template, Compil
             }
         let standalone_kind = match kind {
             KVar(_) => false,
-            _ => true,
+            KOpen(..) | KClose | KPartial | KComment | KDelims => true,
         }
         let mut lit_to = start
         let mut standalone = false
@@ -642,7 +642,7 @@ fn at_frame(v: value.Value, frame: Frame, from: u64) -> View[value.Value] in v {
     match v {
         List(items) => at_frame(items[idx], frame, from + 1),
         Map(entries) => at_frame(entries[idx].1, frame, from + 1),
-        _ => view v,
+        value.Null | value.Bool(..) | value.Int(..) | value.Float(..) | value.Text(..) => view v,
     }
 }
 
@@ -731,7 +731,12 @@ fn walk_dotted_frame(v: value.Value, mut p: Frame, source: String, from: u64, to
             }
             false
         },
-        _ => false,
+        value.Null
+            | value.Bool(..)
+            | value.Int(..)
+            | value.Float(..)
+            | value.Text(..)
+            | value.List(..) => false,
     }
 }
 
@@ -745,7 +750,12 @@ fn find_entry(v: value.Value, key: String) -> Option[(u64, bool)] {
             }
             None
         },
-        _ => None,
+        value.Null
+            | value.Bool(..)
+            | value.Int(..)
+            | value.Float(..)
+            | value.Text(..)
+            | value.List(..) => None,
     }
 }
 
@@ -775,7 +785,7 @@ fn truthy(v: value.Value) -> bool {
         Null => false,
         Bool(b) => b,
         List(items) => !list.is_empty(items),
-        _ => true,
+        value.Int(..) | value.Float(..) | value.Text(..) | value.Map(..) => true,
     }
 }
 
@@ -864,7 +874,7 @@ fn emit_value(
                 emit(mut st, tmp)
             }
         },
-        _ => {
+        value.List(..) | value.Map(..) => {
             let (line, col) = site(source, tag.at)
             Error(NotScalar(name: string.from(name_of(source, tag)), line: line, col: col))
         },
@@ -940,7 +950,12 @@ fn render_section(
             }
             let _ = list.pop(mut st.stack)
         },
-        _ => {
+        value.Null
+            | value.Bool(..)
+            | value.Int(..)
+            | value.Float(..)
+            | value.Text(..)
+            | value.Map(..) => {
             list.push(mut st.stack, take p)
             render_nodes(mut st, root, v, partials, t, from, to)?
             let _ = list.pop(mut st.stack)

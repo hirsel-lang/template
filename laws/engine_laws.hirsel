@@ -84,7 +84,16 @@ pub fn strict_mode_reports_missing_names_and_partials_with_sites() -> Result[(),
             ) => if got != name || l != line || c != col {
                 return Error("\(source): got \(got) at \(l):\(c)")
             },
-            _ => return Error("\(source): expected MissingKey"),
+            Ok(..)
+                | Error(
+                    template.MissingKey(..)
+                        | template.MissingPartial(..)
+                        | template.NotScalar(..)
+                        | template.OutputLimit(..)
+                        | template.DepthLimit(..)
+                        | template.PartialDepthLimit(..)
+                        | template.StepLimit(..),
+                ) => return Error("\(source): expected MissingKey"),
         }
         let lenient = template.render_html(tmpl(source), ctx, none, template.render_limits())
             ?=> |_| "\(source): lenient render failed"
@@ -101,7 +110,16 @@ pub fn strict_mode_reports_missing_names_and_partials_with_sites() -> Result[(),
         Error(MissingPartial(name: got, line: 2, col: 2)) => if got != "nav" {
             return Error("partial name \(got)")
         },
-        _ => return Error("expected MissingPartial"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("expected MissingPartial"),
     }
     Ok(())
 }
@@ -112,11 +130,29 @@ pub fn lists_and_maps_are_not_interpolated() -> Result[(), String] {
         Error(NotScalar(name: n, line: 1, col: 1)) => if n != "a" {
             return Error(n)
         },
-        _ => return Error("list"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("list"),
     }
     match html("{{.}}", "{}") {
         Error(NotScalar(..)) => Ok(()),
-        _ => Error("map"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => Error("map"),
     }
 }
 
@@ -128,7 +164,16 @@ pub fn recursive_partials_stop_at_the_partial_depth_limit() -> Result[(), String
     limits.max_partial_depth = 5
     match template.render_html(tmpl("{{>loop}}"), data("{}"), parts, limits) {
         Error(PartialDepthLimit(5)) => {},
-        _ => return Error("self-recursive partial must stop"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("self-recursive partial must stop"),
     }
     // Five levels fit exactly: a partial chain that ends at depth 5 renders.
     let mut chain = template.partials()
@@ -152,7 +197,16 @@ pub fn expansion_that_prints_nothing_still_stops_at_the_step_limit() -> Result[(
     limits.max_steps = 10000
     match template.render_html(tmpl(source), ctx, template.partials(), limits) {
         Error(StepLimit(10000)) => {},
-        _ => return Error("nested expansion must stop at max_steps"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("nested expansion must stop at max_steps"),
     }
     // The same fan-out through a partial chain stops the same way.
     let mut parts = template.partials()
@@ -162,7 +216,16 @@ pub fn expansion_that_prints_nothing_still_stops_at_the_step_limit() -> Result[(
     template.add_partial(mut parts, "d", tmpl("{{#l}}{{#l}}{{#l}}{{#l}}{{/l}}{{/l}}{{/l}}{{/l}}"))
     match template.render_html(tmpl("{{>a}}"), ctx, parts, limits) {
         Error(StepLimit(10000)) => Ok(()),
-        _ => Error("partial expansion must stop at max_steps"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => Error("partial expansion must stop at max_steps"),
     }
 }
 
@@ -180,12 +243,30 @@ pub fn output_never_passes_max_output_bytes() -> Result[(), String] {
     limits.max_output_bytes = 31
     match template.render_html(t, ctx, template.partials(), limits) {
         Error(OutputLimit(31)) => {},
-        _ => return Error("31 bytes must refuse"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("31 bytes must refuse"),
     }
     limits.max_depth = 1
     match template.render_html(tmpl("{{#l}}{{#l}}{{/l}}{{/l}}"), ctx, template.partials(), limits) {
         Error(DepthLimit(1)) => Ok(()),
-        _ => Error("nested sections past max_depth must refuse"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => Error("nested sections past max_depth must refuse"),
     }
 }
 
@@ -234,7 +315,16 @@ pub fn indented_literal_limits_include_blank_lines_and_stop_at_the_last_byte() -
             limits.max_output_bytes = cap
             match template.render_html(t, ctx, parts, limits) {
                 Error(OutputLimit(limit)) if limit == cap => {},
-                _ => return Error("expected output limit \(cap) for \(source)"),
+                Ok(..)
+                    | Error(
+                        template.MissingKey(..)
+                            | template.MissingPartial(..)
+                            | template.NotScalar(..)
+                            | template.OutputLimit(..)
+                            | template.DepthLimit(..)
+                            | template.PartialDepthLimit(..)
+                            | template.StepLimit(..),
+                    ) => return Error("expected output limit \(cap) for \(source)"),
             }
         }
         limits.max_output_bytes = n
@@ -274,7 +364,19 @@ pub fn compile_errors_name_the_offending_tag_site() -> Result[(), String] {
             (5, InvalidDelimiters) => true,
             (6, EmptyTag) => true,
             (7, InvalidName(n)) => n == "a..b",
-            _ => false,
+            (
+                _,
+                template.TooLarge(..)
+                    | template.TooManyTags
+                    | template.TooDeep
+                    | template.UnclosedTag
+                    | template.EmptyTag
+                    | template.InvalidName(..)
+                    | template.InvalidDelimiters
+                    | template.UnclosedSection(..)
+                    | template.UnexpectedClose(..)
+                    | template.MismatchedClose(..)
+            ) => false,
         }
         if !ok || e.line != line || e.col != col {
             return Error("\(source): \(e.line):\(e.col)")
@@ -284,7 +386,17 @@ pub fn compile_errors_name_the_offending_tag_site() -> Result[(), String] {
     // After a delimiter change only the new delimiters open tags.
     match compile_error("{{=<% %%>=}}<%x", limits).kind {
         UnclosedTag => {},
-        _ => return Error("custom delimiters must apply after the change"),
+        template.TooLarge(..)
+            | template.TooManyTags
+            | template.TooDeep
+            | template.EmptyTag
+            | template.InvalidName(..)
+            | template.InvalidDelimiters
+            | template.UnclosedSection(..)
+            | template.UnexpectedClose(..)
+            | template.MismatchedClose(
+                ..,
+            ) => return Error("custom delimiters must apply after the change"),
     }
     let mut tight = template.compile_limits()
     tight.max_depth = 2
@@ -293,13 +405,32 @@ pub fn compile_errors_name_the_offending_tag_site() -> Result[(), String] {
             TooDeep => if e.line != 1 || e.col != 13 {
                 return Error("TooDeep site")
             },
-            _ => return Error("third nested section must be TooDeep"),
+            template.TooLarge(..)
+                | template.TooManyTags
+                | template.UnclosedTag
+                | template.EmptyTag
+                | template.InvalidName(..)
+                | template.InvalidDelimiters
+                | template.UnclosedSection(..)
+                | template.UnexpectedClose(..)
+                | template.MismatchedClose(
+                    ..,
+                ) => return Error("third nested section must be TooDeep"),
         },
     }
     tight.max_source_bytes = 3
     match compile_error("abcd", tight).kind {
         TooLarge(4) => Ok(()),
-        _ => Error("oversized source must be TooLarge"),
+        template.TooLarge(..)
+            | template.TooManyTags
+            | template.TooDeep
+            | template.UnclosedTag
+            | template.EmptyTag
+            | template.InvalidName(..)
+            | template.InvalidDelimiters
+            | template.UnclosedSection(..)
+            | template.UnexpectedClose(..)
+            | template.MismatchedClose(..) => Error("oversized source must be TooLarge"),
     }
 }
 
@@ -441,7 +572,14 @@ pub fn a_name_is_missing_only_when_no_frame_holds_it() -> Result[(), String] {
             Error(MissingKey(name: name, ..)) => if name != reported {
                 return Error("\(source): strict named \(name)")
             },
-            Error(_) => return Error("\(source): strict"),
+            Error(
+                template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("\(source): strict"),
         }
     }
     Ok(())
@@ -465,7 +603,15 @@ pub fn default_nesting_limits_are_exact_for_sections_and_partial_cycles() -> Res
         TooDeep => if e.line != 1 || e.col != 385 {
             return Error("TooDeep at \(e.line):\(e.col)")
         },
-        _ => return Error("65 sections"),
+        template.TooLarge(..)
+            | template.TooManyTags
+            | template.UnclosedTag
+            | template.EmptyTag
+            | template.InvalidName(..)
+            | template.InvalidDelimiters
+            | template.UnclosedSection(..)
+            | template.UnexpectedClose(..)
+            | template.MismatchedClose(..) => return Error("65 sections"),
     }
     // A cycle through three partials, with sections adding depth on the way.
     let mut parts = template.partials()
@@ -475,13 +621,31 @@ pub fn default_nesting_limits_are_exact_for_sections_and_partial_cycles() -> Res
     let ctx = data("{\"m\":{}}")
     match template.render_html(tmpl("{{>a}}"), ctx, parts, template.render_limits()) {
         Error(PartialDepthLimit(16)) => {},
-        _ => return Error("the partial limit stops the cycle"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("the partial limit stops the cycle"),
     }
     let mut limits = template.render_limits()
     limits.max_partial_depth = 1000
     match template.render_html(tmpl("{{>a}}"), ctx, parts, limits) {
         Error(DepthLimit(64)) => Ok(()),
-        _ => Error("the depth limit stops the cycle"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => Error("the depth limit stops the cycle"),
     }
 }
 
@@ -494,13 +658,31 @@ pub fn render_errors_carry_the_site_inside_the_partial_that_failed() -> Result[(
         Error(NotScalar(name: n, line: l, col: c)) => if n != "l" || l != 3 || c != 12 {
             return Error("list: \(n) at \(l):\(c)")
         },
-        _ => return Error("a list has no text"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("a list has no text"),
     }
     match template.render_html(tmpl(source), data("{}"), parts, template.strict_limits()) {
         Error(MissingKey(name: n, line: l, col: c)) => if n != "l" || l != 3 || c != 12 {
             return Error("missing: \(n) at \(l):\(c)")
         },
-        _ => return Error("strict"),
+        Ok(..)
+            | Error(
+                template.MissingKey(..)
+                    | template.MissingPartial(..)
+                    | template.NotScalar(..)
+                    | template.OutputLimit(..)
+                    | template.DepthLimit(..)
+                    | template.PartialDepthLimit(..)
+                    | template.StepLimit(..),
+            ) => return Error("strict"),
     }
     Ok(())
 }
@@ -553,7 +735,15 @@ pub fn large_lists_and_templates_finish_in_linear_work() -> Result[(), String] {
             } else {
                 Ok(())
             },
-            _ => Error("one tag over the limit"),
+            template.TooLarge(..)
+                | template.TooDeep
+                | template.UnclosedTag
+                | template.EmptyTag
+                | template.InvalidName(..)
+                | template.InvalidDelimiters
+                | template.UnclosedSection(..)
+                | template.UnexpectedClose(..)
+                | template.MismatchedClose(..) => Error("one tag over the limit"),
         },
     }
 }

@@ -71,7 +71,7 @@ pub fn set(mut m: Value, key: String, take v: Value) -> bool {
             list.push(mut entries, (string.from(key), take v))
             true
         },
-        _ => false,
+        Null | Bool(..) | Int(..) | Float(..) | Text(..) | List(..) => false,
     }
 }
 
@@ -83,7 +83,7 @@ pub fn push(mut l: Value, take v: Value) -> bool {
             list.push(mut items, take v)
             true
         },
-        _ => false,
+        Null | Bool(..) | Int(..) | Float(..) | Text(..) | Map(..) => false,
     }
 }
 
@@ -98,7 +98,7 @@ pub fn get(v: Value, key: String) -> Option[View[Value]] in v {
             }
             None
         },
-        _ => None,
+        Null | Bool(..) | Int(..) | Float(..) | Text(..) | List(..) => None,
     }
 }
 

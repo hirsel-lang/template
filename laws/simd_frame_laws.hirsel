@@ -246,7 +246,16 @@ pub fn output_limit_boundary_is_exact_and_leaves_output_unchanged_on_overflow() 
                 Error(OutputLimit(cap)) => if cap != exact - 1 {
                     return Error("wrong OutputLimit cap at len=\(len)")
                 },
-                _ => return Error("render must reject exact-1 at len=\(len)"),
+                Ok(..)
+                    | Error(
+                        template.MissingKey(..)
+                            | template.MissingPartial(..)
+                            | template.NotScalar(..)
+                            | template.OutputLimit(..)
+                            | template.DepthLimit(..)
+                            | template.PartialDepthLimit(..)
+                            | template.StepLimit(..),
+                    ) => return Error("render must reject exact-1 at len=\(len)"),
             }
         }
     }
@@ -276,7 +285,16 @@ pub fn output_limit_boundary_is_exact_and_leaves_output_unchanged_on_overflow() 
             Error(OutputLimit(cap)) => if cap != exact - 1 {
                 return Error("wrong int OutputLimit cap")
             },
-            _ => return Error("int \(n) must reject exact-1"),
+            Ok(..)
+                | Error(
+                    template.MissingKey(..)
+                        | template.MissingPartial(..)
+                        | template.NotScalar(..)
+                        | template.OutputLimit(..)
+                        | template.DepthLimit(..)
+                        | template.PartialDepthLimit(..)
+                        | template.StepLimit(..),
+                ) => return Error("int \(n) must reject exact-1"),
         }
     }
     Ok(())

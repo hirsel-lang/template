@@ -34,18 +34,26 @@ pub fn json_objects_keep_first_position_and_last_value() -> Result[(), String] {
         Map(entries) => if list.len(entries) != 2 || entries[0].0 != "b" || entries[1].0 != "a" {
             return Error("order")
         },
-        _ => return Error("not a map"),
+        value.Null
+            | value.Bool(..)
+            | value.Int(..)
+            | value.Float(..)
+            | value.Text(..)
+            | value.List(..) => return Error("not a map"),
     }
     if text("{{b}}{{a}}", v) != "32" {
         return Error("values")
     }
     match value.from_json("[1,", 4096) {
         Error(Json(_)) => {},
-        _ => return Error("truncated JSON must refuse"),
+        Ok(..)
+            | Error(
+                value.TooLarge(..) | value.Json(..),
+            ) => return Error("truncated JSON must refuse"),
     }
     match value.from_json("[1, 2]", 5) {
         Error(TooLarge(6)) => Ok(()),
-        _ => Error("oversized JSON must refuse"),
+        Ok(..) | Error(value.TooLarge(..) | value.Json(..)) => Error("oversized JSON must refuse"),
     }
 }
 
