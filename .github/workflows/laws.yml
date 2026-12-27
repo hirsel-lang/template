@@ -42,6 +42,11 @@ jobs:
         hirsel.ai/template@1/value_laws/json_numbers_keep_integers_exact_and_floats_shortest
         hirsel.ai/template@1/value_laws/json_objects_keep_first_position_and_last_value
         hirsel.ai/template@1/value_laws/set_replaces_the_first_entry_in_place
+        hirsel.ai/template@1/engine_laws/indented_literal_limits_include_blank_lines_and_stop_at_the_last_byte
+        hirsel.ai/template@1/simd_frame_laws/deep_section_paths_cross_inline_spill_boundary_with_dotted_and_shadowed_lookups
+        hirsel.ai/template@1/simd_frame_laws/output_limit_boundary_is_exact_and_leaves_output_unchanged_on_overflow
+        hirsel.ai/template@1/simd_frame_laws/simd_push_html_attr_matches_scalar_reference_across_all_lengths_alignments_and_utf8
+        hirsel.ai/template@1/simd_frame_laws/simd_push_html_matches_scalar_reference_across_all_lengths_alignments_and_utf8
       floors: '{".": 23}'
 
   consumer:
